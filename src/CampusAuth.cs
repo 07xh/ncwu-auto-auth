@@ -134,7 +134,8 @@ namespace CampusAuth
 
     class Adapter
     {
-        public string Name, Desc, Ip, Mac, Gateway;
+        public string Name, Desc, Ip, Mac, Gateway, Id;
+        public bool Wireless;
         public int Index;
         public override string ToString() { return Name + "  " + Ip; }
     }
@@ -163,6 +164,59 @@ namespace CampusAuth
 
         const string SkipPattern =
             "FlClash|Mihomo|Meta Tunnel|Tailscale|Wintun|WireGuard|TAP-|vEthernet|Hyper-V|VMware|VirtualBox|Bluetooth|Wi-Fi Direct|Loopback|Npcap|ZeroTier";
+
+        public static string SsidFromNetsh(string output, string interfaceId)
+        {
+            Guid target;
+            if (!Guid.TryParse(interfaceId,out target)) return "";
+            bool matches = false;
+            foreach(string line in (output ?? "").Split('\n'))
+            {
+                var guid = Regex.Match(line,@"^\s*GUID\s*:\s*([{}0-9A-Fa-f-]+)\s*$",RegexOptions.IgnoreCase);
+                if(guid.Success)
+                {
+                    Guid found;
+                    matches = Guid.TryParse(guid.Groups[1].Value,out found) && found == target;
+                    continue;
+                }
+                if(matches)
+                {
+                    var ssid = Regex.Match(line,@"^\s*SSID\s*:\s*(.*?)\s*$",RegexOptions.IgnoreCase);
+                    if(ssid.Success) return ssid.Groups[1].Value;
+                }
+            }
+            return "";
+        }
+
+        static string LiveSsid(Adapter adapter)
+        {
+            if (!adapter.Wireless) return "";
+            try
+            {
+                var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"netsh.exe"),"wlan show interfaces");
+                info.UseShellExecute = false;
+                info.CreateNoWindow = true;
+                info.RedirectStandardOutput = true;
+                using(var p=System.Diagnostics.Process.Start(info))
+                {
+                    if(!p.WaitForExit(2500)) { try{p.Kill();}catch{} return ""; }
+                    return p.ExitCode == 0 ? SsidFromNetsh(p.StandardOutput.ReadToEnd(),adapter.Id) : "";
+                }
+            }
+            catch(Exception) { return ""; }
+        }
+
+        public static bool NetworkAllowsAutomaticAuthentication(bool wireless, string name, string wiredName, string ssid, string campusSsid)
+        {
+            return wireless ? !String.IsNullOrEmpty(campusSsid) && String.Equals(ssid,campusSsid,StringComparison.Ordinal)
+                : !String.IsNullOrEmpty(wiredName) && String.Equals(name,wiredName,StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool AllowedCampusAdapter(Cfg cfg, Adapter a)
+        {
+            return NetworkAllowsAutomaticAuthentication(a.Wireless,a.Name,cfg.Get("interface",""),LiveSsid(a),cfg.Get("wireless.ssid","Ncwu"));
+        }
+
 
         public static int PreferredIndex(List<Adapter> adapters, string preferred)
         {
@@ -210,7 +264,7 @@ namespace CampusAuth
                 catch { }
 
                 var a = new Adapter();
-                a.Index = index; a.Name = ni.Name; a.Desc = ni.Description; a.Ip = ip; a.Mac = mac; a.Gateway = gw;
+                a.Id = ni.Id; a.Wireless = ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211; a.Index = index; a.Name = ni.Name; a.Desc = ni.Description; a.Ip = ip; a.Mac = mac; a.Gateway = gw;
                 list.Add(a);
             }
             return list;
@@ -542,10 +596,10 @@ namespace CampusAuth
             verified = false;
             const string host = "10.1.1.10";
             const string baseUrl = "http://10.1.1.10:801/eportal/";
-            if (cfg.Get("portal.host","") != host || a.Name != cfg.Get("interface",""))
-                return "未确认选中的校园网卡，未提交";
+            if (cfg.Get("portal.host","") != host || !AllowedCampusAdapter(cfg,a))
+                return "未确认选中的校园网卡或校园 Wi-Fi，未提交";
             string landing = CampusRedirect(host,a);
-            if (landing == null) return "未检测到需认证的有线网络，未提交";
+            if (landing == null) return "未检测到需认证的校园网络，未提交";
             var page = Http(landing,"GET",null,a.Ip,4500,false,null);
             if (!page.Ok || page.Code != 200 || BrowserLoginEndpoint(page.Body,host) == null)
                 return "未确认学校认证页版本，请用浏览器";
@@ -555,7 +609,7 @@ namespace CampusAuth
             string mac = QueryValue(uri,"wlanusermac");
             IPAddress addr;
             if (String.IsNullOrEmpty(controller) || !IPAddress.TryParse(controller,out addr) ||
-                controller != cfg.Get("portal.acIp","") || !Regex.IsMatch(mac ?? "", @"^[0-9A-Fa-f:-]{12,17}$") ||
+                controller != (a.Wireless ? cfg.Get("wireless.acIp",cfg.Get("portal.acIp","")) : cfg.Get("portal.acIp","")) || !Regex.IsMatch(mac ?? "", @"^[0-9A-Fa-f:-]{12,17}$") ||
                 Regex.Replace(mac, "[:-]", "") != Regex.Replace(a.Mac, "[:-]", "").ToUpperInvariant() &&
                 !String.Equals(Regex.Replace(mac,"[:-]",""),Regex.Replace(a.Mac,"[:-]",""), StringComparison.OrdinalIgnoreCase))
                 return "门户与本机网卡信息不一致，未提交";
@@ -584,7 +638,7 @@ namespace CampusAuth
             if (!template.Ok || template.Code != 200 || !AllowsAutomaticTemplate(template.Body,carrier))
                 return "认证页含额外验证或选项不匹配，请用浏览器";
             if (!submit) return "已验证网页配置和表单，未提交";
-            if (CampusRedirect(host,a) == null) return "网络状态已变，未提交";
+            if (!AllowedCampusAdapter(cfg,a) || CampusRedirect(host,a) == null) return "网络状态已变，未提交";
             string password = DecryptPassword(cfg);
             if (String.IsNullOrEmpty(password)) return "未保存本机密码，请用浏览器";
             string qs=EncodeQuery("login_method","1","user_account",account+carrier,"user_password",password,
@@ -599,7 +653,7 @@ namespace CampusAuth
             }
             System.Threading.Thread.Sleep(1200);
             verified = CampusRedirect(host,a) == null && CheckPublic(a);
-            return verified ? "新版登录成功，校园有线外网已验证" : "门户返回成功，但有线外网未通过验证";
+            return verified ? "新版登录成功，校园网外网已验证" : "门户返回成功，但该网卡的外网未通过验证";
         }
 
 
@@ -1118,24 +1172,25 @@ namespace CampusAuth
             }
         }
 
-        bool modernAttempted;
+        readonly HashSet<string> modernOutages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void ModernAutoTick(Adapter a)
         {
-            if (busy || a.Name != cfg.Get("interface","")) return;
+            if (busy) return;
             if (cfg.GetBool("auto.manualHold",false)) { RefreshStatus(); return; }
             SetBusy(true, null);
             Task.Factory.StartNew(delegate
             {
                 var st = Portal.GetState(cfg,a);
-                if (st.State == "online" || st.State == "internet_only") modernAttempted = false;
+                string sourceId = a.Id ?? a.Name;
+                if (st.State == "online" || st.State == "internet_only") modernOutages.Remove(sourceId);
                 string note = null;
-                if (Portal.CanAutoAttempt(st,modernAttempted))
+                if (Portal.CanAutoAttempt(st,modernOutages.Contains(sourceId)) && Portal.AllowedCampusAdapter(cfg,a))
                 {
-                    modernAttempted = true;
+                    modernOutages.Add(sourceId);
                     bool ready;
                     note = Portal.ModernLogin(cfg,a,out ready,true);
-                    if (ready) modernAttempted = false;
+                    if (ready) modernOutages.Remove(sourceId);
                     st = Portal.GetState(cfg,a);
                 }
                 if (!IsDisposed) BeginInvoke(new Action(delegate
@@ -1143,6 +1198,7 @@ namespace CampusAuth
                     if (note != null) Log("校园网自动保活：" + note);
                     ApplyState(st,a);
                     SetBusy(false,null);
+                    if (st.State == "online" || st.State == "internet_only") UpdateHotspot(a,chkHotspot.Checked);
                 }));
             });
         }
@@ -1331,55 +1387,51 @@ namespace CampusAuth
 
         // ---------- 移动热点 ----------
 
+        string lastHotspotState = "";
+        bool hotspotBusy;
+
         void EnsureHotspot()
         {
-            string script = Path.Combine(Application.StartupPath, "hotspot.ps1");
-            if (!File.Exists(script)) { Log("找不到 hotspot.ps1，跳过自动开热点"); return; }
+            if (IsDisposed) return;
+            if (InvokeRequired) { BeginInvoke(new Action(EnsureHotspot)); return; }
+            UpdateHotspot(SelectedAdapter(),true);
+        }
 
-            string psExe = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.System),
-                @"WindowsPowerShell\v1.0\powershell.exe");
-            string taskName = "CampusHotspot";
-
+        void UpdateHotspot(Adapter a, bool start)
+        {
+            if (a == null || hotspotBusy || cfg.Get("portal.host","") != "10.1.1.10") return;
+            string script = Path.Combine(Application.StartupPath,"hotspot.ps1");
+            if(!File.Exists(script)) return;
+            hotspotBusy = true;
             Task.Factory.StartNew(delegate
             {
-                string failReason = "";
-
-                // 首选：计划任务通道。任务由计划服务创建进程，不受本进程令牌影响。
+                string state = "", result = "";
                 try
                 {
-                    var q = RunTool("schtasks.exe", "/query /tn " + taskName);
-                    if (q.Exit != 0)
+                    if(Portal.AllowedCampusAdapter(cfg,a))
                     {
-                        // 路径不含空格时不加内层引号，schtasks 解析带引号的 /tr 容易失败
-                        string tr = QuoteIfNeeded(psExe) + " -NoProfile -ExecutionPolicy Bypass -File "
-                                    + QuoteIfNeeded(script) + " -Action on";
-                        RunTool("schtasks.exe",
-                            "/create /tn " + taskName + " /tr \"" + tr + "\" /sc once /st 23:59 /rl LIMITED /f");
+                        string ps = Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe");
+                        var r = RunTool(ps,"-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script +
+                            "\" -Action " + (start ? "on" : "status") + " -InterfaceIndex " + a.Index.ToString(CultureInfo.InvariantCulture));
+                        var m=Regex.Match(r.Output ?? "",@"(?m)^STATE=([A-Za-z]+) RESULT=([A-Za-z_]+)\s*$");
+                        state=m.Success?m.Groups[1].Value:"Unknown";
+                        result=m.Success?m.Groups[2].Value:"UNAVAILABLE";
                     }
-
-                    var r = RunTool("schtasks.exe", "/run /tn " + taskName);
-                    if (r.Exit == 0) { Log("已触发热点任务（计划任务通道）"); return; }
-                    failReason = Trim(r.Output);
                 }
-                catch (Exception ex)
+                catch(Exception) {state="Unknown";result="UNAVAILABLE";}
+                if(!IsDisposed) BeginInvoke(new Action(delegate
                 {
-                    failReason = ex.Message;
-                }
-
-                // 回退：直接拉起脚本
-                try
-                {
-                    var d = RunTool(psExe, "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\" -Action on");
-                    if (d.Exit == 0) Log("热点：" + Trim(d.Output));
-                    else Log("热点开启失败（计划任务通道：" + failReason + "）：" + Trim(d.Output));
-                }
-                catch (Exception ex2)
-                {
-                    Log("开启热点异常：" + ex2.Message);
-                }
+                    hotspotBusy=false;
+                    if(state.Length==0) return;
+                    if(state=="On" && (lastHotspotState!="On" || result=="STARTED")) Log("Windows 移动热点：已开启");
+                    else if(state=="Off" && lastHotspotState!="Off") Log("Windows 移动热点：未开启");
+                    else if(state=="Unknown" && lastHotspotState!="Unknown") Log("无法读取 Windows 热点状态，请查看移动热点设置");
+                    if(start && state!="On" && result!="READ_ONLY") Log("Windows 尚未确认热点开启：" + result);
+                    lastHotspotState=state;
+                }));
             });
         }
+
 
         static string QuoteIfNeeded(string s)
         {
@@ -1451,6 +1503,7 @@ namespace CampusAuth
                 {
                     ApplyState(st, a);
                     SetBusy(false, null);
+                    if (st.State == "online" || st.State == "internet_only") UpdateHotspot(a, false);
                 }));
             });
         }

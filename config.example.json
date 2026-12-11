@@ -18,5 +18,12 @@
   "schedule": {
     "enabled": false,
     "times": []
+  },
+  "wireless": {
+    "ssid": "Ncwu",
+    "acIp": ""
+  },
+  "hotspot": {
+    "auto": false
   }
 }

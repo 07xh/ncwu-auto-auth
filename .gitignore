@@ -11,3 +11,5 @@
 !/tests/PortalRegression.cs
 !/tests/AutoRegression.cs
 !/tests/TimerRegression.cs
+!/hotspot.ps1
+!/tests/WirelessRegression.cs
