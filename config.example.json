@@ -1,0 +1,22 @@
+{
+  "portal": {
+    "host": "10.1.1.10",
+    "port": 80,
+    "acIp": "",
+    "acName": ""
+  },
+  "account": "",
+  "carrier": "",
+  "interface": "auto",
+  "watch": {
+    "intervalSec": 60
+  },
+  "auto": {
+    "enabled": false,
+    "startWithWindows": false
+  },
+  "schedule": {
+    "enabled": false,
+    "times": []
+  }
+}

@@ -1,0 +1,13 @@
+*
+!/.gitignore
+!/README.md
+!/config.example.json
+!/scripts/
+!/scripts/build.ps1
+!/src/
+!/src/CampusAuth.cs
+!/tests/
+!/tests/AdapterRegression.cs
+!/tests/PortalRegression.cs
+!/tests/AutoRegression.cs
+!/tests/TimerRegression.cs
