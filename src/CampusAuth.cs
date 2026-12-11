@@ -1198,7 +1198,7 @@ namespace CampusAuth
                     if (note != null) Log("校园网自动保活：" + note);
                     ApplyState(st,a);
                     SetBusy(false,null);
-                    if (st.State == "online" || st.State == "internet_only") UpdateHotspot(a,chkHotspot.Checked);
+                    UpdateHotspot(a,(st.State == "online" || st.State == "internet_only") && chkHotspot.Checked);
                 }));
             });
         }
@@ -1503,7 +1503,7 @@ namespace CampusAuth
                 {
                     ApplyState(st, a);
                     SetBusy(false, null);
-                    if (st.State == "online" || st.State == "internet_only") UpdateHotspot(a, false);
+                    UpdateHotspot(a, false);
                 }));
             });
         }
