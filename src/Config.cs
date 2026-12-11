@@ -1,21 +1,10 @@
-// 校园网自动认证 · 图形界面版
-// 构建：powershell -NoProfile -File .\scripts\build.ps1
-// 协议：Dr.COM 城市热点 eportal，POST /eportal/?c=ACSetting&a=Login
-
+// NCWU 校园网自动认证
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Globalization;
 using System.IO;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
-using System.Threading.Tasks;
 using System.Web.Script.Serialization;
-using System.Windows.Forms;
 
 namespace CampusAuth
 {
@@ -129,7 +118,7 @@ namespace CampusAuth
                 string destination = Path.GetFullPath(FilePath);
                 string dir = Path.GetDirectoryName(destination);
                 Directory.CreateDirectory(dir);
-                temp = Path.Combine(dir,".nxwu-"+Guid.NewGuid().ToString("N")+".tmp");
+                temp = Path.Combine(dir,".ncwu-"+Guid.NewGuid().ToString("N")+".tmp");
                 File.WriteAllText(temp,Ser().Serialize(Root),new UTF8Encoding(false));
                 if(File.Exists(destination)) File.Replace(temp,destination,null);
                 else File.Move(temp,destination);

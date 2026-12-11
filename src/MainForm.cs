@@ -1,20 +1,12 @@
-// 校园网自动认证 · 图形界面版
-// 构建：powershell -NoProfile -File .\scripts\build.ps1
-// 协议：Dr.COM 城市热点 eportal，POST /eportal/?c=ACSetting&a=Login
-
+// NCWU 校园网自动认证
 using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace CampusAuth
@@ -83,7 +75,12 @@ namespace CampusAuth
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             tmrAuto.Stop(); tmrSched.Stop();
-            tray.Visible = false; tray.Dispose();
+            tmrAuto.Dispose(); tmrSched.Dispose();
+            tray.Visible = false;
+            var menu=tray.ContextMenuStrip;
+            tray.ContextMenuStrip=null;
+            tray.Dispose();
+            if(menu!=null) menu.Dispose();
             base.OnFormClosed(e);
         }
 
@@ -372,7 +369,7 @@ namespace CampusAuth
         {
             loading = true;
 
-            txtHost.Text = cfg.Get("portal.host", "10.1.1.10");
+            txtHost.Text = cfg.Get("portal.host", Portal.DefaultHost);
             txtAc.Text = cfg.Get("portal.acIp", "");
             txtAccount.Text = cfg.Get("account", "");
             txtCarrier.Text = cfg.Get("carrier", "");
@@ -394,23 +391,41 @@ namespace CampusAuth
             ApplySchedule(false);
         }
 
+        internal static bool ApplyCredentialSettings(Cfg draft,string host,string ac,string account,string carrier,
+            string password,Adapter selected,Func<Cfg,string,bool> encrypt)
+        {
+            if(!String.IsNullOrEmpty(password) && !encrypt(draft,password)) return false;
+            draft.Set("portal.host",String.IsNullOrWhiteSpace(host)?Portal.DefaultHost:host);
+            draft.Set("portal.acIp",ac);
+            draft.Set("account",account);
+            draft.Set("carrier",carrier);
+            if(selected!=null && !selected.Wireless) draft.Set("interface",selected.Name);
+            return true;
+        }
+
         void SaveConfigUi()
         {
-            cfg.Set("portal.host", txtHost.Text.Trim());
-            cfg.Set("portal.acIp", txtAc.Text.Trim());
-            cfg.Set("account", txtAccount.Text.Trim());
-            cfg.Set("carrier", txtCarrier.Text.Trim());
-            if (txtPassword.TextLength > 0) Portal.EncryptPassword(cfg, txtPassword.Text);
-            var selected = SelectedAdapter();
-            if (selected != null) cfg.Set("interface", selected.Name);
-            cfg.Set("watch.intervalSec", (int)numInterval.Value * 60);
-            cfg.Set("auto.enabled", chkAuto.Checked);
-            cfg.Set("auto.startWithWindows", chkStartup.Checked);
-            cfg.Set("hotspot.auto", chkHotspot.Checked);
-            cfg.SetList("schedule.times", TimesList());
-            cfg.Set("schedule.enabled", chkSched.Checked);
-            SaveSettings();
+            Cfg draft=cfg.Snapshot();
+            if(!ApplyCredentialSettings(draft,txtHost.Text.Trim(),txtAc.Text.Trim(),txtAccount.Text.Trim(),txtCarrier.Text.Trim(),
+                txtPassword.Text,SelectedAdapter(),Portal.EncryptPassword))
+            {
+                Log("密码加密失败，原配置未改变；请重试");
+                return;
+            }
+            draft.Set("watch.intervalSec",(int)numInterval.Value*60);
+            draft.Set("auto.enabled",chkAuto.Checked);
+            draft.Set("auto.startWithWindows",chkStartup.Checked);
+            draft.Set("hotspot.auto",chkHotspot.Checked);
+            draft.SetList("schedule.times",TimesList());
+            draft.Set("schedule.enabled",chkSched.Checked);
+            if(!draft.Save())
+            {
+                Log("配置写入失败，原配置未改变；请检查目录写入权限");
+                return;
+            }
+            cfg=draft;
             modernOutages.Clear();
+            Log("配置已保存");
         }
 
         // ---------- 自动保活 ----------
@@ -433,11 +448,17 @@ namespace CampusAuth
 
         readonly HashSet<string> modernOutages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        internal static bool HoldAutomaticAuthentication(Cfg cfg, bool userRequested)
+        {
+            return !userRequested && cfg.GetBool("auto.manualHold",false);
+        }
+
         void ModernAutoTick(Adapter a, bool userRequested = false)
         {
-            if (busy || a == null) return;
+            if (busy) return;
+            if (a == null) { if(userRequested) Log("没有可用网卡"); return; }
             Cfg snapshot = cfg.Snapshot();
-            if (snapshot.GetBool("auto.manualHold",false)) { RefreshStatus(); return; }
+            if (HoldAutomaticAuthentication(snapshot,userRequested)) { RefreshStatus(); return; }
             string id = a.Id ?? a.Name;
             if(userRequested) modernOutages.Remove(id);
             bool used = modernOutages.Contains(id);
@@ -568,7 +589,7 @@ namespace CampusAuth
                     sct.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc,
                         new object[] { Application.StartupPath });
                     sct.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc,
-                        new object[] { "校园网自动认证" });
+                        new object[] { "NCWU 校园网自动认证" });
                     sct.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
                     Log("已加入开机自启");
                 }
@@ -598,7 +619,7 @@ namespace CampusAuth
 
         async void UpdateHotspot(Adapter a, bool start)
         {
-            if (a == null || hotspotBusy || IsDisposed || !IsHandleCreated || cfg.Get("portal.host","") != "10.1.1.10") return;
+            if (a == null || hotspotBusy || IsDisposed || !IsHandleCreated || !Portal.SupportsPortal(cfg)) return;
             string script = Path.Combine(Application.StartupPath,"hotspot.ps1");
             if(!File.Exists(script)) return;
             Cfg snapshot = cfg.Snapshot();
@@ -613,9 +634,9 @@ namespace CampusAuth
                         "\" -Action " + (start ? "on" : "status") + " -InterfaceIndex " + a.Index.ToString(CultureInfo.InvariantCulture));
                 });
                 if(answer == null || IsDisposed || !IsHandleCreated) return;
-                var m=Regex.Match(answer.Output ?? "",@"(?m)^STATE=([A-Za-z]+) RESULT=([A-Za-z_]+)\s*$");
+                var m=Regex.Match(answer.StdOut ?? "",@"(?m)^STATE=([A-Za-z]+) RESULT=([A-Za-z_]+)\s*$");
                 string state=m.Success?m.Groups[1].Value:"Unknown";
-                string result=m.Success?m.Groups[2].Value:"UNAVAILABLE";
+                string result=m.Success?m.Groups[2].Value:(answer.Exit==-1?"TIMEOUT":"UNAVAILABLE");
                 if(state=="On" && (lastHotspotState!="On" || result=="STARTED")) Log("Windows 移动热点：已开启");
                 else if(state=="Off" && lastHotspotState!="Off") Log("Windows 移动热点：未开启");
                 else if(state=="Unknown" && lastHotspotState!="Unknown") Log("无法读取 Windows 热点状态");
@@ -626,30 +647,10 @@ namespace CampusAuth
             finally {hotspotBusy=false;}
         }
 
-        internal class ToolResult
+        internal static Portal.ChildResult RunTool(string exe, string arguments)
         {
-            public int Exit;
-            public string Output;
+            return Portal.RunChild(exe,arguments,22000);
         }
-
-        internal static ToolResult RunTool(string exe, string arguments)
-        {
-            var psi=new System.Diagnostics.ProcessStartInfo(exe,arguments);
-            psi.UseShellExecute=false; psi.CreateNoWindow=true;
-            psi.RedirectStandardOutput=true; psi.RedirectStandardError=true;
-            using(var p=System.Diagnostics.Process.Start(psi))
-            {
-                var output=p.StandardOutput.ReadToEndAsync();
-                var error=p.StandardError.ReadToEndAsync();
-                if(!p.WaitForExit(22000) || !Task.WaitAll(new Task[]{output,error},1500))
-                {
-                    try{if(!p.HasExited)p.Kill();}catch(Exception){}
-                    return new ToolResult {Exit=-1,Output="STATE=Unknown RESULT=TIMEOUT"};
-                }
-                return new ToolResult {Exit=p.ExitCode,Output=output.Result+" "+error.Result};
-            }
-        }
-
 
         // ---------- 网卡 / 状态 ----------
 
@@ -732,8 +733,8 @@ namespace CampusAuth
         {
             Adapter a=SelectedAdapter();
             if(a==null){Log("没有可用网卡");return;}
-            const string host="10.1.1.10";
-            if(cfg.Get("portal.host",host)!=host){Log("此工具没有适配该门户，请使用学校提供的浏览器入口。");return;}
+            const string host=Portal.DefaultHost;
+            if(!Portal.SupportsPortal(cfg)){Log("此工具没有适配该门户，请使用学校提供的浏览器入口。");return;}
             RunWork("正在找当前网卡的校园认证页…",()=>Portal.CampusRedirect(host,a),landing=>
             {
                 if(String.IsNullOrEmpty(landing)){Log("未找到当前网卡的真实登录跳转，没有提交凭据");return;}

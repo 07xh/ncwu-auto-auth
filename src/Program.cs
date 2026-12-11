@@ -1,20 +1,8 @@
-// 校园网自动认证 · 图形界面版
-// 构建：powershell -NoProfile -File .\scripts\build.ps1
-// 协议：Dr.COM 城市热点 eportal，POST /eportal/?c=ACSetting&a=Login
-
+// NCWU 校园网自动认证
 using System;
 using System.Collections.Generic;
-using System.Drawing;
-using System.Globalization;
 using System.IO;
-using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
-using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace CampusAuth
@@ -53,11 +41,16 @@ namespace CampusAuth
         [STAThread]
         static void Main(string[] args)
         {
-            bool owner;
-            using (var mutex = new System.Threading.Mutex(true,@"Local\NXWU.CampusAuth",out owner))
+            bool owner, legacyOwner;
+            using (var mutex = new System.Threading.Mutex(true,@"Local\NCWU.CampusAuth",out owner))
             {
                 if(!owner) return;
-                RunOnce(args);
+                // Prevent older releases from starting alongside the renamed app during upgrades.
+                using (var legacy = new System.Threading.Mutex(true,@"Local\NXWU.CampusAuth",out legacyOwner))
+                {
+                    if(!legacyOwner) return;
+                    RunOnce(args);
+                }
             }
         }
 
@@ -71,7 +64,7 @@ namespace CampusAuth
                 {
                     LogCrash(e.Exception);
                     MessageBox.Show("程序出错：" + e.Exception.GetType().Name + "\r\n\r\n详情见本目录下的 crash.log",
-                        "校园网自动认证", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        "NCWU 校园网自动认证", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 };
                 AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e)
                 {
@@ -85,7 +78,7 @@ namespace CampusAuth
                 if (gui)
                 {
                     MessageBox.Show("启动失败：" + ex.GetType().Name + "\r\n\r\n详情见本目录下的 crash.log",
-                        "校园网自动认证", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        "NCWU 校园网自动认证", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
         }

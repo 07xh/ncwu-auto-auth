@@ -1,10 +1,6 @@
-// 校园网自动认证 · 图形界面版
-// 构建：powershell -NoProfile -File .\scripts\build.ps1
-// 协议：Dr.COM 城市热点 eportal，POST /eportal/?c=ACSetting&a=Login
-
+// NCWU 校园网自动认证
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Net;
@@ -15,7 +11,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
-using System.Windows.Forms;
 
 namespace CampusAuth
 {
@@ -75,22 +70,49 @@ namespace CampusAuth
             return "";
         }
 
+        public const string DefaultHost = "10.1.1.10";
+
+        public static bool SupportsPortal(Cfg cfg)
+        {
+            return cfg.Get("portal.host",DefaultHost) == DefaultHost && cfg.GetInt("portal.port",80)==80;
+        }
+
+        internal sealed class ChildResult
+        {
+            public int Exit;
+            public string StdOut;
+            public string StdErr;
+        }
+
+        internal static ChildResult RunChild(string exe,string args,int timeoutMs)
+        {
+            var info=new System.Diagnostics.ProcessStartInfo(exe,args);
+            info.UseShellExecute=false;
+            info.CreateNoWindow=true;
+            info.RedirectStandardOutput=true;
+            info.RedirectStandardError=true;
+            using(var p=System.Diagnostics.Process.Start(info))
+            {
+                var output=p.StandardOutput.ReadToEndAsync();
+                var error=p.StandardError.ReadToEndAsync();
+                if(!p.WaitForExit(timeoutMs) || !Task.WaitAll(new Task[]{output,error},1000))
+                {
+                    try {if(!p.HasExited)p.Kill();} catch(Exception){}
+                    return new ChildResult{Exit=-1,StdOut="",StdErr=""};
+                }
+                return new ChildResult{Exit=p.ExitCode,StdOut=output.Result,StdErr=error.Result};
+            }
+        }
+
         static string LiveSsid(Adapter adapter)
         {
-            if (!adapter.Wireless) return "";
+            if(!adapter.Wireless)return "";
             try
             {
-                var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"netsh.exe"),"wlan show interfaces");
-                info.UseShellExecute = false;
-                info.CreateNoWindow = true;
-                info.RedirectStandardOutput = true;
-                using(var p=System.Diagnostics.Process.Start(info))
-                {
-                    if(!p.WaitForExit(2500)) { try{p.Kill();}catch{} return ""; }
-                    return p.ExitCode == 0 ? SsidFromNetsh(p.StandardOutput.ReadToEnd(),adapter.Id) : "";
-                }
+                var r=RunChild(Path.Combine(Environment.SystemDirectory,"netsh.exe"),"wlan show interfaces",2500);
+                return r.Exit==0?SsidFromNetsh(r.StdOut,adapter.Id):"";
             }
-            catch(Exception) { return ""; }
+            catch(Exception){return "";}
         }
 
         public static bool NetworkAllowsAutomaticAuthentication(bool wireless, string name, string wiredName, string ssid, string campusSsid)
@@ -501,9 +523,9 @@ namespace CampusAuth
         public static string ModernLogin(Cfg cfg, Adapter a, out bool verified, bool submit)
         {
             verified = false;
-            const string host = "10.1.1.10";
+            const string host = DefaultHost;
             const string baseUrl = "http://10.1.1.10:801/eportal/";
-            if (cfg.Get("portal.host","") != host || !AllowedCampusAdapter(cfg,a))
+            if (!SupportsPortal(cfg) || !AllowedCampusAdapter(cfg,a))
                 return "未确认选中的校园网卡或校园 Wi-Fi，未提交";
             string landing = CampusRedirect(host,a);
             if (landing == null) return "未检测到需认证的校园网络，未提交";
@@ -588,9 +610,8 @@ namespace CampusAuth
 
         public static PortalState GetState(Cfg cfg, Adapter a)
         {
-            string host = cfg.Get("portal.host", "10.1.1.10");
-            int port = cfg.GetInt("portal.port", 80);
-            if(host != "10.1.1.10" || port != 80)
+            const string host = DefaultHost;
+            if(!SupportsPortal(cfg))
                 return new PortalState { Detail = "不是本工具支持的 NCWU 校园网门户，未发出探测" };
             return CollectNetworkState(
                 ()=>CampusRedirect(host,a),
