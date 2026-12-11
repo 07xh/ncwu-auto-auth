@@ -1,0 +1,649 @@
+// 校园网自动认证 · 图形界面版
+// 构建：powershell -NoProfile -File .\scripts\build.ps1
+// 协议：Dr.COM 城市热点 eportal，POST /eportal/?c=ACSetting&a=Login
+
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace CampusAuth
+{
+    class Adapter
+    {
+        public string Name, Desc, Ip, Mac, Gateway, Id;
+        public bool Wireless;
+        public int Index;
+        public override string ToString() { return Name + "  " + Ip; }
+    }
+
+    class HttpResult
+    {
+        public int Code;
+        public string Body = "";
+        public string Headers = "";
+        public string Error = "";
+        public bool Ok;
+    }
+
+    class PortalState
+    {
+        public string State = "unknown";
+        public string Marker = "";
+        public string Uid = "";
+        public string Detail = "";
+        public int Code;
+    }
+
+    static class Portal
+    {
+        public static readonly Encoding Gbk = Encoding.GetEncoding(936);
+
+        const string SkipPattern =
+            "FlClash|Mihomo|Meta Tunnel|Tailscale|Wintun|WireGuard|TAP-|vEthernet|Hyper-V|VMware|VirtualBox|Bluetooth|Wi-Fi Direct|Loopback|Npcap|ZeroTier";
+
+        public static string SsidFromNetsh(string output, string interfaceId)
+        {
+            Guid target;
+            if (!Guid.TryParse(interfaceId,out target)) return "";
+            bool matches = false;
+            foreach(string line in (output ?? "").Split('\n'))
+            {
+                var guid = Regex.Match(line,@"^\s*GUID\s*:\s*([{}0-9A-Fa-f-]+)\s*$",RegexOptions.IgnoreCase);
+                if(guid.Success)
+                {
+                    Guid found;
+                    matches = Guid.TryParse(guid.Groups[1].Value,out found) && found == target;
+                    continue;
+                }
+                if(matches)
+                {
+                    var ssid = Regex.Match(line,@"^\s*SSID\s*:\s*(.*?)\s*$",RegexOptions.IgnoreCase);
+                    if(ssid.Success) return ssid.Groups[1].Value;
+                }
+            }
+            return "";
+        }
+
+        static string LiveSsid(Adapter adapter)
+        {
+            if (!adapter.Wireless) return "";
+            try
+            {
+                var info = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"netsh.exe"),"wlan show interfaces");
+                info.UseShellExecute = false;
+                info.CreateNoWindow = true;
+                info.RedirectStandardOutput = true;
+                using(var p=System.Diagnostics.Process.Start(info))
+                {
+                    if(!p.WaitForExit(2500)) { try{p.Kill();}catch{} return ""; }
+                    return p.ExitCode == 0 ? SsidFromNetsh(p.StandardOutput.ReadToEnd(),adapter.Id) : "";
+                }
+            }
+            catch(Exception) { return ""; }
+        }
+
+        public static bool NetworkAllowsAutomaticAuthentication(bool wireless, string name, string wiredName, string ssid, string campusSsid)
+        {
+            return wireless ? !String.IsNullOrEmpty(campusSsid) && String.Equals(ssid,campusSsid,StringComparison.Ordinal)
+                : !String.IsNullOrEmpty(wiredName) && String.Equals(name,wiredName,StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool AllowedCampusAdapter(Cfg cfg, Adapter a)
+        {
+            return NetworkAllowsAutomaticAuthentication(a.Wireless,a.Name,cfg.Get("interface",""),LiveSsid(a),cfg.Get("wireless.ssid","Ncwu"));
+        }
+
+
+        public static int PreferredIndex(List<Adapter> adapters, string preferred)
+        {
+            if (adapters.Count == 0) return -1;
+            if (!String.IsNullOrEmpty(preferred))
+                for (int i = 0; i < adapters.Count; i++)
+                    if (String.Equals(adapters[i].Name, preferred, StringComparison.OrdinalIgnoreCase))
+                        return i;
+            return 0;
+        }
+
+        public static List<Adapter> GetAdapters()
+        {
+            var list = new List<Adapter>();
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                if (Regex.IsMatch(ni.Name + " " + ni.Description, SkipPattern, RegexOptions.IgnoreCase)) continue;
+
+                IPInterfaceProperties props;
+                int index;
+                try { props = ni.GetIPProperties(); index = props.GetIPv4Properties().Index; } catch { continue; }
+
+                string ip = null;
+                foreach (var ua in props.UnicastAddresses)
+                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !ua.Address.ToString().StartsWith("169.254.",StringComparison.Ordinal)) { ip = ua.Address.ToString(); break; }
+                if (ip == null) continue;
+
+                string gw = null;
+                foreach (var g in props.GatewayAddresses)
+                    if (g.Address.AddressFamily == AddressFamily.InterNetwork && g.Address.ToString() != "0.0.0.0")
+                    { gw = g.Address.ToString(); break; }
+
+                if(String.IsNullOrEmpty(gw)) continue;
+                string mac = "";
+                try
+                {
+                    var pa = ni.GetPhysicalAddress();
+                    if (pa != null)
+                    {
+                        string h = pa.ToString();
+                        if (h.Length == 12) mac = Regex.Replace(h, "..", "$0-").TrimEnd('-').ToLowerInvariant();
+                    }
+                }
+                catch { }
+
+                var a = new Adapter();
+                a.Id = ni.Id; a.Wireless = ni.NetworkInterfaceType == NetworkInterfaceType.Wireless80211; a.Index = index; a.Name = ni.Name; a.Desc = ni.Description; a.Ip = ip; a.Mac = mac; a.Gateway = gw;
+                list.Add(a);
+            }
+            list.Sort((left,right)=>left.Wireless.CompareTo(right.Wireless));
+            return list;
+        }
+
+        static readonly object httpGate=new object();
+        public static HttpResult Http(string url, string method, byte[] body, string localIp,
+                                      int timeoutMs, bool follow, string referer)
+        {
+            lock (httpGate) return HttpLocked(url,method,body,localIp,timeoutMs,follow,referer);
+        }
+
+        static HttpResult HttpLocked(string url,string method,byte[] body,string localIp,int timeoutMs,bool follow,string referer)
+        {
+            ServicePoint point=null;
+            var res = new HttpResult();
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Proxy = null;
+                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                req.KeepAlive = false;
+                req.ConnectionGroupName = localIp ?? String.Empty;
+                point=req.ServicePoint;
+                point.BindIPEndPointDelegate=null;
+                req.Method = method;
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.AllowAutoRedirect = follow;
+                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+                if (referer != null) req.Referer = referer;
+
+                if (localIp != null)
+                {
+                    IPAddress bind;
+                    if (IPAddress.TryParse(localIp, out bind))
+                    {
+                        req.ServicePoint.BindIPEndPointDelegate =
+                            delegate(ServicePoint sp, IPEndPoint remote, int retry)
+                            {
+                                return new IPEndPoint(bind, 0);
+                            };
+                    }
+                }
+
+                if (body != null)
+                {
+                    req.ContentType = "application/x-www-form-urlencoded";
+                    req.ContentLength = body.Length;
+                    using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
+                }
+
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (Stream rs = resp.GetResponseStream())
+                using (var sr = new StreamReader(rs, Gbk))
+                {
+                    res.Code = (int)resp.StatusCode;
+                    res.Headers = resp.Headers.ToString();
+                    res.Body = sr.ReadToEnd();
+                    res.Ok = true;
+                }
+            }
+            catch (WebException we)
+            {
+                var r = we.Response as HttpWebResponse;
+                if (r != null)
+                {
+                    try
+                    {
+                        using (Stream rs = r.GetResponseStream())
+                        using (var sr = new StreamReader(rs, Gbk))
+                        {
+                            res.Body = sr.ReadToEnd();
+                            res.Headers = r.Headers.ToString();
+                        }
+                    }
+                    catch { }
+                    res.Code = (int)r.StatusCode;
+                    res.Ok = true;
+                    try { r.Close(); } catch { }
+                }
+                else { res.Error = we.Status.ToString(); res.Ok = false; }
+            }
+            catch (Exception ex) { res.Error = ex.GetType().Name; res.Ok = false; }
+            finally { if(point!=null) point.BindIPEndPointDelegate=null; }
+            return res;
+        }
+
+        public static string Marker(string body)
+        {
+            if (body == null) return null;
+            var m = Regex.Match(body, @"Dr\.COMWebLoginID_(\d)\.htm");
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        const int IpUnicastIf = 31;
+
+        static bool ProbeHttps(Adapter a, string address, string host)
+        {
+            try
+            {
+                if (a.Index <= 0) return false;
+                using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                {
+                    socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)IpUnicastIf, IPAddress.HostToNetworkOrder(a.Index));
+                    socket.Bind(new IPEndPoint(IPAddress.Parse(a.Ip), 0));
+                    var pending = socket.BeginConnect(IPAddress.Parse(address), 443, null, null);
+                    using (var wait = pending.AsyncWaitHandle)
+                        if (!wait.WaitOne(2500)) return false;
+                    socket.EndConnect(pending);
+                    using (var stream = new NetworkStream(socket))
+                    {
+                        stream.ReadTimeout = 2500;
+                        stream.WriteTimeout = 2500;
+                        using (var ssl = new System.Net.Security.SslStream(stream, false))
+                        {
+                            ssl.AuthenticateAsClient(host, null, System.Security.Authentication.SslProtocols.Tls12, false);
+                            return ssl.IsAuthenticated;
+                        }
+                    }
+                }
+            }
+            catch (Exception) { return false; }
+        }
+
+        public static bool CheckPublic(Adapter a)
+        {
+            var primary = Task.Factory.StartNew(() => ProbeHttps(a, "223.5.5.5", "dns.alidns.com"), System.Threading.CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+            var secondary = Task.Factory.StartNew(() => ProbeHttps(a, "1.12.12.12", "doh.pub"), System.Threading.CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+            Task<bool>[] probes={primary,secondary};
+            int first=Task.WaitAny(probes);
+            return probes[first].Result || probes[1-first].Result;
+        }
+
+        public static bool PortalAuthenticated(PortalState state)
+        {
+            return state.Marker == "1" || state.Marker == "3";
+        }
+
+        public static PortalState ClassifyState(HttpResult r, bool publicOk)
+        {
+            var st = new PortalState();
+            st.Code = r.Code;
+            if (r.Ok)
+            {
+                st.Marker = Marker(r.Body) ?? "";
+                var u = Regex.Match(r.Body, "uid='([^']*)'");
+                st.Uid = u.Success ? u.Groups[1].Value : "";
+                if (PortalAuthenticated(st))
+                {
+                    st.State = publicOk ? "online" : "limited";
+                    st.Detail = publicOk ? "门户已认证，外网探测通过" : "门户已认证，外网探测未通过";
+                    return st;
+                }
+                if (st.Marker == "0" || st.Marker == "2")
+                {
+                    st.State = "offline";
+                    st.Detail = st.Marker == "0" ? "登录页：未认证" : "失败页：未认证";
+                    return st;
+                }
+            }
+            st.State = publicOk ? "internet_only" : "unknown";
+            st.Detail = publicOk ? "外网探测通过，校园认证状态未确认"
+                : (r.Ok ? "门户返回未知页面，外网探测未通过" : "门户不可达，外网探测未通过");
+            return st;
+        }
+
+        public static bool IsCampusRedirect(string value, string portalHost, string wiredIp)
+        {
+            Uri endpoint;
+            if (!Uri.TryCreate(value, UriKind.Absolute, out endpoint) ||
+                endpoint.Scheme != Uri.UriSchemeHttp || endpoint.Port != 80 ||
+                !String.Equals(endpoint.Host, portalHost, StringComparison.OrdinalIgnoreCase) ||
+                endpoint.UserInfo.Length != 0 || endpoint.AbsolutePath != "/a79.htm") return false;
+            int matches = 0;
+            foreach (string part in endpoint.Query.TrimStart('?').Split('&'))
+            {
+                string[] fields = part.Split(new char[] { '=' }, 2);
+                if (fields.Length == 2 && fields[0] == "userip")
+                {
+                    if (fields[1] != wiredIp) return false;
+                    matches++;
+                }
+            }
+            return matches == 1;
+        }
+
+        public static string CampusRedirect(string portalHost, Adapter a)
+        {
+            if(a.Index<=0) return null;
+            try
+            {
+                using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                {
+                    socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)IpUnicastIf, IPAddress.HostToNetworkOrder(a.Index));
+                    socket.Bind(new IPEndPoint(IPAddress.Parse(a.Ip), 0));
+                    var pending = socket.BeginConnect(IPAddress.Parse("1.1.1.1"), 80, null, null);
+                    using (var wait = pending.AsyncWaitHandle)
+                        if (!wait.WaitOne(2000)) return null;
+                    socket.EndConnect(pending);
+                    using (var stream = new NetworkStream(socket))
+                    {
+                        stream.ReadTimeout = 2500;
+                        stream.WriteTimeout = 2500;
+                        var request = Encoding.ASCII.GetBytes("GET / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n");
+                        stream.Write(request, 0, request.Length);
+                        var header = new StringBuilder();
+                        for (int i = 0; i < 8192; i++)
+                        {
+                            int b = stream.ReadByte();
+                            if (b < 0) break;
+                            header.Append((char)b);
+                            int n = header.Length;
+                            if (n >= 4 && header[n-4] == '\r' && header[n-3] == '\n' && header[n-2] == '\r' && header[n-1] == '\n') break;
+                        }
+                        string h = header.ToString();
+                        if (!Regex.IsMatch(h, @"^HTTP/1\.[01] 30[12378]\b")) return null;
+                        var match = Regex.Match(h, @"(?im)^Location:[ \t]*([^\r\n]+)");
+                        string location = match.Success ? match.Groups[1].Value.Trim() : "";
+                        return IsCampusRedirect(location, portalHost, a.Ip) ? location : null;
+                    }
+                }
+            }
+            catch (Exception) { return null; }
+        }
+
+        static string ProfileField(string page, string field)
+        {
+            var matches = Regex.Matches(page ?? "", @"\b" + Regex.Escape(field) + @"\s*=\s*(?:'([^']*)'|""([^""]*)""|([0-9]+))");
+            if (matches.Count != 1) return null;
+            var m = matches[0];
+            for (int k = 1; k <= 3; k++) if (m.Groups[k].Success) return m.Groups[k].Value;
+            return null;
+        }
+
+        public static Uri BrowserLoginEndpoint(string page, string host)
+        {
+            IPAddress gateway;
+            if (!IPAddress.TryParse(host, out gateway) || gateway.ToString() != "10.1.1.10") return null;
+            var target = ProfileField(page, "authloginIP");
+            if (target == null || (target != "" && target != host)) return null;
+            if (ProfileField(page, "authloginport") != "801" ||
+                ProfileField(page, "authloginpath") != "/eportal/?c=ACSetting&a=Login" ||
+                ProfileField(page, "authloginparam") != "url=drappall" ||
+                ProfileField(page, "authuserfield") != "DDDDD" ||
+                ProfileField(page, "authpassfield") != "upass" ||
+                ProfileField(page, "authexenable") != "0" || ProfileField(page, "authtype") != "1") return null;
+            return new Uri("http://" + host + ":801/eportal/?c=ACSetting&a=Login&url=drappall");
+        }
+
+
+        static string Attr(string tag, string attribute)
+        {
+            var m = Regex.Match(tag, @"(?i)\b" + Regex.Escape(attribute) + @"\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>]+))");
+            for (int i=1;i<=3;i++) if (m.Groups[i].Success) return m.Groups[i].Value;
+            return null;
+        }
+
+        public static bool AllowsAutomaticTemplate(string template, string carrier)
+        {
+            bool user = false, pass = false, offer = false, selector = false;
+            foreach (Match m in Regex.Matches(template ?? "", @"(?is)<(?:input|select|option)\b[^>]*>"))
+            {
+                string tag = m.Value;
+                string name = (Attr(tag, "name") ?? "").ToLowerInvariant();
+                if (tag.StartsWith("<input", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (name == "ddddd") user = true;
+                    if (name == "upass" && String.Equals(Attr(tag, "type"),"password",StringComparison.OrdinalIgnoreCase)) pass = true;
+                    if (name == "captcha")
+                    {
+                        if (!Regex.IsMatch(Attr(tag, "style") ?? "", @"(?i)(?:^|;)\s*display\s*:\s*none(?:\s*!important)?\s*(?:;|$)")) return false;
+                    }
+                    else if (Regex.IsMatch(name, "captcha|verify|otp|totp|mfa|sms|^c1$|authorize|agreement|consent")) return false;
+                }
+                if (tag.StartsWith("<select", StringComparison.OrdinalIgnoreCase) && name == "isp_select") selector = true;
+                if (tag.StartsWith("<option", StringComparison.OrdinalIgnoreCase) && Attr(tag, "value") == carrier) offer = true;
+            }
+            bool scoped = false;
+            foreach(Match match in Regex.Matches(template ?? "", @"(?is)(<select\b[^>]*>)(.*?)</select>"))
+            {
+                if (!String.Equals(Attr(match.Groups[1].Value,"name"),"ISP_select",StringComparison.OrdinalIgnoreCase)) continue;
+                foreach(Match option in Regex.Matches(match.Groups[2].Value,@"(?is)<option\b[^>]*>"))
+                    if(Attr(option.Value,"value")==carrier) scoped = true;
+            }
+            return user && pass && selector && offer && scoped;
+        }
+
+        static string QueryValue(Uri u, string key)
+        {
+            string found = null;
+            foreach (string part in u.Query.TrimStart('?').Split('&'))
+            {
+                string[] kv = part.Split(new char[]{'='},2);
+                if (kv.Length == 2 && kv[0] == key)
+                {
+                    if (found != null) return null;
+                    found = Uri.UnescapeDataString(kv[1]);
+                }
+            }
+            return found;
+        }
+
+        static string EncodeQuery(params string[] parameters)
+        {
+            var list = new List<string>();
+            for (int i=0;i+1<parameters.Length;i+=2)
+                list.Add(Uri.EscapeDataString(parameters[i])+"="+Uri.EscapeDataString(parameters[i+1] ?? ""));
+            return String.Join("&",list.ToArray());
+        }
+
+        public static Dictionary<string,object> BrowserJson(HttpResult r)
+        {
+            if (!r.Ok || r.Code != 200 || r.Body.Length > 131072) return null;
+            string body = r.Body.Trim();
+            const string prefix = "campus_cb(";
+            if (body.StartsWith(prefix, StringComparison.Ordinal) && (body.EndsWith(")") || body.EndsWith(");")))
+                body = body.Substring(prefix.Length, body.Length-prefix.Length-(body.EndsWith(");")?2:1)).Trim();
+            if (!body.StartsWith("{") || !body.EndsWith("}")) return null;
+            try { return new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string,object>>(body); }
+            catch (Exception)
+            {
+                // Read only the expected scalar flags from this exact portal envelope.
+                var output = new Dictionary<string,object>();
+                var flags = new Dictionary<string,object>();
+                foreach (string key in new [] {"program_index","page_index","login_method","en_md5","password_cut","register_mode","ac_logout","result","code"})
+                {
+                    var fields = Regex.Matches(body, @"""" + key + @"""\s*:\s*(?:""([A-Za-z0-9_-]{1,40})""|([0-9]{1,8}))\s*(?=[,}])");
+                    if (fields.Count != 1) continue;
+                    var m = fields[0];
+                    string value = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
+                    if (key == "result" || key == "code") output.Add(key,value); else flags.Add(key,value);
+                }
+                if (flags.Count >= 5 && Regex.IsMatch(body, @"""data""\s*:\s*\{")) output.Add("data",flags);
+                return output;
+            }
+        }
+
+        static string RecordValue(Dictionary<string,object> data, string key)
+        {
+            object value;
+            return data != null && data.TryGetValue(key,out value) ? Convert.ToString(value,CultureInfo.InvariantCulture) : "";
+        }
+
+        public static string ModernLogin(Cfg cfg, Adapter a, out bool verified, bool submit)
+        {
+            verified = false;
+            const string host = "10.1.1.10";
+            const string baseUrl = "http://10.1.1.10:801/eportal/";
+            if (cfg.Get("portal.host","") != host || !AllowedCampusAdapter(cfg,a))
+                return "未确认选中的校园网卡或校园 Wi-Fi，未提交";
+            string landing = CampusRedirect(host,a);
+            if (landing == null) return "未检测到需认证的校园网络，未提交";
+            var page = Http(landing,"GET",null,a.Ip,4500,false,null);
+            if (!page.Ok || page.Code != 200 || BrowserLoginEndpoint(page.Body,host) == null)
+                return "未确认学校认证页版本，请用浏览器";
+            var uri = new Uri(landing);
+            string controller = QueryValue(uri,"wlanacip");
+            string acName = QueryValue(uri,"wlanacname") ?? "";
+            string mac = QueryValue(uri,"wlanusermac");
+            IPAddress addr;
+            if (String.IsNullOrEmpty(controller) || !IPAddress.TryParse(controller,out addr) ||
+                controller != (a.Wireless ? cfg.Get("wireless.acIp",cfg.Get("portal.acIp","")) : cfg.Get("portal.acIp","")) || !Regex.IsMatch(mac ?? "", @"^[0-9A-Fa-f:-]{12,17}$") ||
+                !String.Equals(Regex.Replace(mac,"[:-]",""),Regex.Replace(a.Mac,"[:-]",""), StringComparison.OrdinalIgnoreCase))
+                return "门户与本机网卡信息不一致，未提交";
+            string account = cfg.Get("account","");
+            string carrier = cfg.Get("carrier","");
+            if (account.Contains("@"))
+            {
+                var split = account.LastIndexOf('@');
+                carrier = account.Substring(split);
+                account = account.Substring(0,split);
+            }
+            if (!Regex.IsMatch(account,@"^[A-Za-z0-9_.-]{1,80}$") || !Regex.IsMatch(carrier,@"^(?:|@[A-Za-z0-9_.-]{1,20})$"))
+                return "账号或运营商配置无法验证，未提交";
+            string configQuery = EncodeQuery("program_index","","wlan_vlan_id","0","wlan_user_ip",Convert.ToBase64String(Encoding.UTF8.GetBytes(a.Ip)),
+                "wlan_user_ipv6","","wlan_user_ssid","","wlan_user_areaid","","wlan_ac_ip",Convert.ToBase64String(Encoding.UTF8.GetBytes(controller)),
+                "wlan_ap_mac","","gw_id","","callback","campus_cb");
+            var response = BrowserJson(Http(baseUrl+"portal/page/loadConfig?"+configQuery,"GET",null,a.Ip,5000,false,landing));
+            object d;
+            if(response == null || !response.TryGetValue("data",out d)) return "无法读取认证配置，请用浏览器";
+            var data = d as Dictionary<string,object>;
+            string program = RecordValue(data,"program_index"), index = RecordValue(data,"page_index");
+            if (RecordValue(data,"login_method") != "1" || RecordValue(data,"en_md5") != "0" || RecordValue(data,"password_cut") != "0" ||
+                !Regex.IsMatch(program,@"^[A-Za-z0-9_-]{1,40}$") || !Regex.IsMatch(index,@"^[A-Za-z0-9_-]{1,40}$"))
+                return "认证方式需要浏览器确认，未提交";
+            var template = Http(baseUrl+"extern/"+program+"/"+index+"/pc.js","GET",null,a.Ip,5000,false,landing);
+            if (!template.Ok || template.Code != 200 || !AllowsAutomaticTemplate(template.Body,carrier))
+                return "认证页含额外验证或选项不匹配，请用浏览器";
+            if (!submit) return "已验证网页配置和表单，未提交";
+            if (!AllowedCampusAdapter(cfg,a) || CampusRedirect(host,a) == null) return "网络状态已变，未提交";
+            string password = DecryptPassword(cfg);
+            if (String.IsNullOrEmpty(password)) return "未保存本机密码，请用浏览器";
+            string qs=EncodeQuery("login_method","1","user_account",account+carrier,"user_password",password,
+                "wlan_user_ip",a.Ip,"wlan_user_ipv6","","wlan_user_mac",mac,"wlan_ac_ip",controller,
+                "wlan_ac_name",acName,"jsVersion","4.2","terminal_type","1","lang","zh-cn","callback","campus_cb");
+            var reply = BrowserJson(Http(baseUrl+"portal/login?"+qs,"GET",null,a.Ip,10000,false,landing));
+            string accepted = RecordValue(reply,"result");
+            if (accepted != "1" && accepted != "ok")
+            {
+                string code = RecordValue(reply,"code");
+                return Regex.IsMatch(code,@"^[0-9]{1,5}$") ? "门户未确认登录（代码 "+code+"），请用浏览器" : "门户未确认登录，请用浏览器";
+            }
+            System.Threading.Thread.Sleep(1200);
+            verified = CampusRedirect(host,a) == null && CheckPublic(a);
+            return verified ? "新版登录成功，校园网外网已验证" : "门户返回成功，但该网卡的外网未通过验证";
+        }
+
+
+        public static bool CanAutoAttempt(PortalState st, bool alreadyAttempted)
+        {
+            return !alreadyAttempted && st.State == "offline" && st.Detail.Contains("送回校园网认证页");
+        }
+
+        public static PortalState GetState(Cfg cfg, Adapter a)
+        {
+            string host = cfg.Get("portal.host", "10.1.1.10");
+            int port = cfg.GetInt("portal.port", 80);
+            if (host == "10.1.1.10" && CampusRedirect(host, a) != null)
+                return new PortalState { State = "offline", Marker = "0", Detail = "公网请求被送回校园网认证页，尚未放行" };
+            var r = Http("http://" + host + ":" + port + "/", "GET", null, a.Ip, 8000, true, null);
+            string marker = r.Ok ? Marker(r.Body) : null;
+            return ClassifyState(r, marker != "0" && marker != "2" && CheckPublic(a));
+        }
+
+
+
+        // 密码：GUI 写 passwordEncC(Base64)，命令行写 passwordEnc(十六进制)，两种都认
+        public static string DecryptPassword(Cfg cfg)
+        {
+            string c = cfg.Get("passwordEncC", "");
+            if (c.Length > 0)
+            {
+                try
+                {
+                    byte[] raw = Convert.FromBase64String(c);
+                    byte[] plain = ProtectedData.Unprotect(raw, null, DataProtectionScope.CurrentUser);
+                    return Encoding.Unicode.GetString(plain);
+                }
+                catch { return ""; }
+            }
+
+            string ps = cfg.Get("passwordEnc", "");
+            if (ps.Length > 0)
+            {
+                try
+                {
+                    byte[] bytes = HexToBytes(ps);
+                    byte[] plain;
+                    try
+                    {
+                        // PowerShell 的十六进制整块就是合法 DPAPI blob，直接解；剥前缀反而报 data is invalid
+                        plain = ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser);
+                    }
+                    catch
+                    {
+                        if (bytes.Length <= 20) throw;
+                        byte[] t = new byte[bytes.Length - 20];
+                        Array.Copy(bytes, 20, t, 0, t.Length);
+                        plain = ProtectedData.Unprotect(t, null, DataProtectionScope.CurrentUser);
+                    }
+                    return Encoding.Unicode.GetString(plain);
+                }
+                catch { return ""; }
+            }
+            return cfg.Get("password", "");
+        }
+
+        public static bool EncryptPassword(Cfg cfg, string pwd)
+        {
+            try
+            {
+                byte[] b = ProtectedData.Protect(Encoding.Unicode.GetBytes(pwd), null, DataProtectionScope.CurrentUser);
+                cfg.Set("passwordEncC", Convert.ToBase64String(b));
+                cfg.Set("passwordEnc", "");
+                cfg.Set("password", "");
+                return true;
+            }
+            catch { return false; }
+        }
+
+        static byte[] HexToBytes(string hex)
+        {
+            hex = Regex.Replace(hex, "[^0-9a-fA-F]", "");
+            int n = hex.Length / 2;
+            byte[] b = new byte[n];
+            for (int i = 0; i < n; i++) b[i] = byte.Parse(hex.Substring(i * 2, 2), NumberStyles.HexNumber);
+            return b;
+        }
+    }
+
+    // ---------------------------------------------------------------- 界面
+}

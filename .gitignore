@@ -5,7 +5,6 @@
 !/scripts/
 !/scripts/build.ps1
 !/src/
-!/src/CampusAuth.cs
 !/tests/
 !/tests/AdapterRegression.cs
 !/tests/PortalRegression.cs
@@ -13,3 +12,13 @@
 !/tests/TimerRegression.cs
 !/hotspot.ps1
 !/tests/WirelessRegression.cs
+!/src/Config.cs
+!/src/PortalClient.cs
+!/src/MainForm.cs
+!/src/Program.cs
+!/tests/StabilityRegression.cs
+!/tests/EdgeRegression.cs
+!/tests/PipeRegression.cs
+!/.github/
+!/.github/workflows/
+!/.github/workflows/ci.yml

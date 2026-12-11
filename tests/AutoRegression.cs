@@ -1,17 +1,2 @@
 using System;
-using System.Reflection;
-namespace CampusAuth { class AutoRegression {
-static void Want(bool pass,string title){if(!pass)throw new Exception(title);Console.WriteLine("PASS "+title);}
-static int Main(){try {
- var method=typeof(Portal).GetMethod("AllowsAutomaticTemplate");if(method==null)throw new Exception("automatic template safety gate is missing");
- var form="<input type=\"text\" name=\"DDDDD\"><input name=\"upass\" type=\"password\"><select name=\"ISP_select\"><option value=\"@cmcc\">A</option></select>";
- Func<string,bool> gate=(x)=>(bool)method.Invoke(null,new object[]{x,"@cmcc"});
- Want(gate(form+"<input name=\"captcha\" style=\"display: none\">"),"profile with hidden CAPTCHA");
- Want(!gate(form+"<input name=\"captcha\">"),"visible CAPTCHA stays manual");
- Want(!gate(form+"<input name=\"C1\">"),"terms stay manual");
- Want(!gate(form+"<input name=\"authorize\">"),"extra authorization stays manual");
- Want(!gate(form+"<input name=\"otp\">"),"unrecognized challenge stays manual");
- Want(!gate(form.Replace("@cmcc","@unicom")),"configured ISP must be offered");
- Want(!gate("<html>unknown</html>"),"missing template stays manual");
- return 0;}catch(Exception e){Console.WriteLine(e.Message);return 1;}
-}}}
+namespace CampusAuth{class AutoRegression{static void C(bool b,string t){if(!b)throw new Exception(t);Console.WriteLine("PASS "+t);}static int Main(){try{var f="<input type=\"text\" name=\"DDDDD\"><input name=\"upass\" type=\"password\"><select name=\"ISP_select\"><option value=\"@cmcc\">A</option></select>";Func<string,bool> a=x=>Portal.AllowsAutomaticTemplate(x,"@cmcc");C(a(f+"<input name=\"captcha\" style=\"display: none\">"),"hidden CAPTCHA");C(!a(f+"<input name=\"captcha\">"),"visible CAPTCHA");C(!a(f+"<input name=\"C1\">"),"terms stay manual");C(!a(f+"<input name=\"authorize\">"),"extra authorization");C(!a(f+"<input name=\"otp\">"),"OTP stays manual");C(!a(f.Replace("@cmcc","@unicom")),"wrong ISP");C(!a("<html>unknown</html>"),"missing template");return 0;}catch(Exception e){Console.WriteLine(e.Message);return 1;}}}}

@@ -1,0 +1,16 @@
+name: Windows regressions
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: powershell -NoProfile -File .\scripts\build.ps1 -Test
