@@ -568,18 +568,35 @@ namespace CampusAuth
             return !alreadyAttempted && st.State == "offline" && st.Detail.Contains("送回校园网认证页");
         }
 
+        public static PortalState CollectNetworkState(Func<string> findRedirect, Func<HttpResult> readPortal, Func<bool> readInternet)
+        {
+            var redirect = Task.Run(findRedirect);
+            var portal = Task.Run(readPortal);
+            var internet = Task.Run(readInternet);
+            // Requests are read-only and bounded. A real redirect for this adapter is stronger than a cached portal page.
+            if (redirect.Result != null)
+                return new PortalState { State = "offline", Marker = "0", Detail = "公网请求被送回校园网认证页，尚未放行" };
+            var r = portal.Result;
+            bool publicOk = internet.Result;
+            var result = ClassifyState(r, publicOk);
+            if (publicOk && result.State == "offline")
+                return new PortalState { State = "internet_only", Detail = "这块网卡外网可用，但门户认证与探测结果不一致" };
+            if (!publicOk && !r.Ok)
+                result.Detail = "当前网卡到校园门户和外网均未通过；未尝试登录";
+            return result;
+        }
+
         public static PortalState GetState(Cfg cfg, Adapter a)
         {
             string host = cfg.Get("portal.host", "10.1.1.10");
             int port = cfg.GetInt("portal.port", 80);
-            if (host == "10.1.1.10" && CampusRedirect(host, a) != null)
-                return new PortalState { State = "offline", Marker = "0", Detail = "公网请求被送回校园网认证页，尚未放行" };
-            var r = Http("http://" + host + ":" + port + "/", "GET", null, a.Ip, 8000, true, null);
-            string marker = r.Ok ? Marker(r.Body) : null;
-            return ClassifyState(r, marker != "0" && marker != "2" && CheckPublic(a));
+            if(host != "10.1.1.10" || port != 80)
+                return new PortalState { Detail = "不是本工具支持的 NCWU 校园网门户，未发出探测" };
+            return CollectNetworkState(
+                ()=>CampusRedirect(host,a),
+                ()=>Http("http://" + host + "/", "GET", null, a.Ip, 3500, false, null),
+                ()=>CheckPublic(a));
         }
-
-
 
         // 密码：GUI 写 passwordEncC(Base64)，命令行写 passwordEnc(十六进制)，两种都认
         public static string DecryptPassword(Cfg cfg)

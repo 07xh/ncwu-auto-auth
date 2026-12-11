@@ -22,3 +22,4 @@
 !/.github/
 !/.github/workflows/
 !/.github/workflows/ci.yml
+!/tests/NetworkStateRegression.cs

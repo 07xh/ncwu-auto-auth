@@ -11,7 +11,7 @@ if($LASTEXITCODE){throw 'Application build failed'}
 if($Test) {
   $out = Join-Path $root '.build'
   $null = New-Item -ItemType Directory -Force -Path $out
-  foreach($file in 'AdapterRegression','PortalRegression','AutoRegression','TimerRegression','WirelessRegression','StabilityRegression','EdgeRegression','PipeRegression') {
+  foreach($file in 'AdapterRegression','PortalRegression','AutoRegression','TimerRegression','WirelessRegression','StabilityRegression','EdgeRegression','PipeRegression','NetworkStateRegression') {
     $main = if($file -eq 'AdapterRegression') {'ProbeRegression'} else {$file}
     & $fw /nologo /codepage:65001 /target:exe "/main:CampusAuth.$main" "/out:$out\$file.exe" @ref $src "$root\tests\$file.cs"
     if($LASTEXITCODE){throw "$file did not compile"}

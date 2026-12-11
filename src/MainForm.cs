@@ -90,7 +90,7 @@ namespace CampusAuth
 
         public MainForm()
         {
-            Text = "校园网自动认证  ·  Dr.COM eportal";
+            Text = "NCWU 校园网自动认证";
             ClientSize = new Size(620, 720);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -101,7 +101,7 @@ namespace CampusAuth
             cfg = Cfg.Load(Path.Combine(Application.StartupPath, "config.json"));
 
             tray.Icon=SystemIcons.Application;
-            tray.Text="NXWU 校园网自动认证";
+            tray.Text="NCWU 校园网自动认证";
             var menu=new ContextMenuStrip();
             menu.Items.Add("打开",null,delegate{RestoreWindow();});
             menu.Items.Add("退出",null,delegate{Close();});
@@ -654,6 +654,7 @@ namespace CampusAuth
         // ---------- 网卡 / 状态 ----------
 
         bool rebuildingAdapters;
+        string lastReportedNetwork = "";
 
         public void RefreshAdapters()
         {
@@ -717,7 +718,12 @@ namespace CampusAuth
                     break;
             }
             lblDetail.Text = a.Name + " · " + a.Ip + "  ·  " + st.Detail;
-            Log("状态：" + st.State + "（" + st.Detail + "）");
+            string displayKey=(a.Id ?? a.Name) + "|" + st.State + "|" + st.Detail;
+            if(lastReportedNetwork!=displayKey)
+            {
+                lastReportedNetwork=displayKey;
+                Log("状态：" + st.State + "（" + st.Detail + "）");
+            }
         }
 
         // ---------- 动作 ----------
