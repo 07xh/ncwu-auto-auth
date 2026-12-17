@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -39,6 +40,7 @@ namespace CampusAuth
         public string Uid = "";
         public string Detail = "";
         public int Code;
+        public bool CaptiveRedirect;
     }
 
     static class Portal
@@ -81,6 +83,81 @@ namespace CampusAuth
         internal const int MaxChildOutputChars = 65536;
         internal const int MaxHttpResponseBytes = 1024 * 1024;
         internal const int NetworkProbeDeadlineMs = 10000;
+        internal const int CampusRedirectDeadlineMs = 5000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct IoCounters
+        {
+            public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+            public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct JobObjectBasicLimitInformation
+        {
+            public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass, SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct JobObjectExtendedLimitInformation
+        {
+            public JobObjectBasicLimitInformation BasicLimitInformation;
+            public IoCounters IoInfo;
+            public UIntPtr ProcessMemoryLimit, JobMemoryLimit;
+            public UIntPtr PeakProcessMemoryUsed, PeakJobMemoryUsed;
+        }
+
+        sealed class ProcessJob : IDisposable
+        {
+            IntPtr handle;
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+            static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            static extern bool SetInformationJobObject(IntPtr job, int informationClass,
+                ref JobObjectExtendedLimitInformation information, uint length);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            static extern bool CloseHandle(IntPtr handle);
+
+            public static ProcessJob TryAttach(System.Diagnostics.Process process)
+            {
+                var job = new ProcessJob();
+                try
+                {
+                    job.handle = CreateJobObject(IntPtr.Zero, null);
+                    if (job.handle == IntPtr.Zero) return null;
+                    var info = new JobObjectExtendedLimitInformation();
+                    info.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                    if (!SetInformationJobObject(job.handle, 9, ref info,
+                        (uint)Marshal.SizeOf(typeof(JobObjectExtendedLimitInformation))) ||
+                        !AssignProcessToJobObject(job.handle, process.Handle))
+                    {
+                        job.Dispose();
+                        return null;
+                    }
+                    return job;
+                }
+                catch (Exception)
+                {
+                    job.Dispose();
+                    return null;
+                }
+            }
+
+            public void Dispose()
+            {
+                if (handle == IntPtr.Zero) return;
+                try { CloseHandle(handle); } catch (Exception) { }
+                handle = IntPtr.Zero;
+            }
+        }
 
         internal sealed class ChildResult
         {
@@ -107,61 +184,94 @@ namespace CampusAuth
             }, CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
         }
 
-        static void KillChild(System.Diagnostics.Process process)
+        static void KillChild(System.Diagnostics.Process process, ProcessJob job)
         {
+            if (job != null) job.Dispose();
+            try
+            {
+                if (!process.HasExited)
+                {
+                    string taskkill = Path.Combine(Environment.SystemDirectory, "taskkill.exe");
+                    var info = new System.Diagnostics.ProcessStartInfo(taskkill,
+                        "/PID " + process.Id.ToString(CultureInfo.InvariantCulture) + " /T /F");
+                    info.UseShellExecute = false;
+                    info.CreateNoWindow = true;
+                    using (var killer = System.Diagnostics.Process.Start(info))
+                        if (killer != null && !killer.WaitForExit(1500)) killer.Kill();
+                }
+            }
+            catch (Exception) { }
             try { if (!process.HasExited) process.Kill(); } catch (Exception) { }
         }
 
-        internal static ChildResult RunChild(string exe,string args,int timeoutMs)
+        internal static ChildResult RunChild(string exe, string args, int timeoutMs,
+                                             CancellationToken cancellationToken = default(CancellationToken))
         {
-            var info = new System.Diagnostics.ProcessStartInfo(exe,args);
+            if (cancellationToken.IsCancellationRequested)
+                return new ChildResult { Exit = -4, StdOut = "", StdErr = "" };
+            var info = new System.Diagnostics.ProcessStartInfo(exe, args);
             info.UseShellExecute = false;
             info.CreateNoWindow = true;
             info.RedirectStandardOutput = true;
             info.RedirectStandardError = true;
             using (var p = System.Diagnostics.Process.Start(info))
             {
+                if (p == null) return new ChildResult { Exit = -3, StdOut = "", StdErr = "" };
                 var outputLimit = new TaskCompletionSource<bool>();
+                var cancelled = new TaskCompletionSource<bool>();
                 var output = ReadChildStream(p.StandardOutput, outputLimit);
                 var error = ReadChildStream(p.StandardError, outputLimit);
                 var exited = Task.Factory.StartNew(delegate { p.WaitForExit(); }, CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
-                int winner = Task.WaitAny(new Task[] { exited, outputLimit.Task }, Math.Max(1, timeoutMs));
-                bool timedOut = winner < 0;
-
-                if (timedOut || outputLimit.Task.IsCompleted) KillChild(p);
-                bool processExited = p.WaitForExit(1000);
-                if (!processExited)
+                using (var job = ProcessJob.TryAttach(p))
+                using (cancellationToken.Register(delegate
                 {
-                    KillChild(p);
-                    processExited = p.WaitForExit(1000);
+                    cancelled.TrySetResult(true);
+                    KillChild(p, job);
+                }))
+                {
+                    int winner = Task.WaitAny(new Task[] { exited, outputLimit.Task, cancelled.Task }, Math.Max(1, timeoutMs));
+                    bool wasCancelled = cancellationToken.IsCancellationRequested || cancelled.Task.IsCompleted;
+                    bool timedOut = winner < 0 && !wasCancelled;
+                    if (timedOut || outputLimit.Task.IsCompleted || wasCancelled) KillChild(p, job);
+
+                    bool processExited = p.WaitForExit(2000);
+                    if (!processExited)
+                    {
+                        KillChild(p, job);
+                        processExited = p.WaitForExit(2000);
+                    }
+
+                    bool readersDone = false;
+                    try { readersDone = Task.WaitAll(new Task[] { output, error }, 2000); }
+                    catch (AggregateException) { readersDone = true; }
+                    if (!readersDone)
+                    {
+                        try { p.StandardOutput.Close(); p.StandardError.Close(); } catch (Exception) { }
+                        try { readersDone = Task.WaitAll(new Task[] { output, error }, 1000); }
+                        catch (AggregateException) { readersDone = true; }
+                    }
+
+                    string stdout = output.Status == TaskStatus.RanToCompletion ? output.Result : "";
+                    string stderr = error.Status == TaskStatus.RanToCompletion ? error.Result : "";
+                    if (wasCancelled) return new ChildResult { Exit = -4, StdOut = stdout, StdErr = stderr };
+                    if (outputLimit.Task.IsCompleted) return new ChildResult { Exit = -2, StdOut = stdout, StdErr = stderr };
+                    if (timedOut || !processExited) return new ChildResult { Exit = -1, StdOut = stdout, StdErr = stderr };
+                    if (!readersDone || output.IsFaulted || error.IsFaulted)
+                        return new ChildResult { Exit = -3, StdOut = stdout, StdErr = stderr };
+                    return new ChildResult { Exit = p.ExitCode, StdOut = stdout, StdErr = stderr };
                 }
-
-                bool readersDone = false;
-                try { readersDone = Task.WaitAll(new Task[] { output, error }, 1000); }
-                catch (AggregateException) { readersDone = true; }
-
-                string stdout = output.Status == TaskStatus.RanToCompletion ? output.Result : "";
-                string stderr = error.Status == TaskStatus.RanToCompletion ? error.Result : "";
-
-                if (outputLimit.Task.IsCompleted)
-                    return new ChildResult { Exit = -2, StdOut = stdout, StdErr = stderr };
-                if (timedOut || !processExited)
-                    return new ChildResult { Exit = -1, StdOut = stdout, StdErr = stderr };
-                if (!readersDone || output.IsFaulted || error.IsFaulted)
-                    return new ChildResult { Exit = -3, StdOut = stdout, StdErr = stderr };
-                return new ChildResult { Exit = p.ExitCode, StdOut = stdout, StdErr = stderr };
             }
         }
 
-        static string LiveSsid(Adapter adapter)
+        static string LiveSsid(Adapter adapter, CancellationToken cancellationToken = default(CancellationToken))
         {
-            if(!adapter.Wireless)return "";
+            if (!adapter.Wireless) return "";
             try
             {
-                var r=RunChild(Path.Combine(Environment.SystemDirectory,"netsh.exe"),"wlan show interfaces",2500);
-                return r.Exit==0?SsidFromNetsh(r.StdOut,adapter.Id):"";
+                var r = RunChild(Path.Combine(Environment.SystemDirectory, "netsh.exe"), "wlan show interfaces", 2500, cancellationToken);
+                return r.Exit == 0 ? SsidFromNetsh(r.StdOut, adapter.Id) : "";
             }
-            catch(Exception){return "";}
+            catch (Exception) { return ""; }
         }
 
         public static bool NetworkAllowsAutomaticAuthentication(bool wireless, string name, string wiredName, string ssid, string campusSsid)
@@ -170,9 +280,17 @@ namespace CampusAuth
                 : !String.IsNullOrEmpty(wiredName) && String.Equals(name,wiredName,StringComparison.OrdinalIgnoreCase);
         }
 
-        public static bool AllowedCampusAdapter(Cfg cfg, Adapter a)
+        public static bool AllowedCampusAdapter(Cfg cfg, Adapter a, CancellationToken cancellationToken = default(CancellationToken))
         {
-            return NetworkAllowsAutomaticAuthentication(a.Wireless,a.Name,cfg.Get("interface",""),LiveSsid(a),cfg.Get("wireless.ssid","Ncwu"));
+            if (a == null) return false;
+            cancellationToken.ThrowIfCancellationRequested();
+            return NetworkAllowsAutomaticAuthentication(a.Wireless, a.Name, cfg.Get("interface", ""),
+                LiveSsid(a, cancellationToken), cfg.Get("wireless.ssid", "Ncwu"));
+        }
+
+        public static bool CanShareHotspot(PortalState state)
+        {
+            return state != null && state.State == "online";
         }
 
 
@@ -477,7 +595,7 @@ namespace CampusAuth
         {
             var st = new PortalState();
             st.Code = r.Code;
-            if (r.Ok)
+            if (r.Ok && r.Code == 200)
             {
                 st.Marker = Marker(r.Body) ?? "";
                 var u = Regex.Match(r.Body, "uid='([^']*)'");
@@ -523,43 +641,59 @@ namespace CampusAuth
 
         public static string CampusRedirect(string portalHost, Adapter a, CancellationToken cancellationToken = default(CancellationToken))
         {
-            if(a.Index<=0) return null;
-            try
+            if (a == null || a.Index <= 0) return null;
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
-                using (cancellationToken.Register(delegate { try { socket.Close(); } catch (Exception) { } }))
+                deadline.CancelAfter(CampusRedirectDeadlineMs);
+                CancellationToken token = deadline.Token;
+                try
                 {
-                    socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)IpUnicastIf, IPAddress.HostToNetworkOrder(a.Index));
-                    socket.Bind(new IPEndPoint(IPAddress.Parse(a.Ip), 0));
-                    var pending = socket.BeginConnect(IPAddress.Parse("1.1.1.1"), 80, null, null);
-                    using (var wait = pending.AsyncWaitHandle)
-                        if (!wait.WaitOne(2000)) return null;
-                    socket.EndConnect(pending);
-                    using (var stream = new NetworkStream(socket))
+                    token.ThrowIfCancellationRequested();
+                    using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                    using (token.Register(delegate { try { socket.Close(); } catch (Exception) { } }))
                     {
-                        stream.ReadTimeout = 2500;
-                        stream.WriteTimeout = 2500;
-                        var request = Encoding.ASCII.GetBytes("GET / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n");
-                        stream.Write(request, 0, request.Length);
-                        var header = new StringBuilder();
-                        for (int i = 0; i < 8192; i++)
+                        socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)IpUnicastIf, IPAddress.HostToNetworkOrder(a.Index));
+                        socket.Bind(new IPEndPoint(IPAddress.Parse(a.Ip), 0));
+                        var pending = socket.BeginConnect(IPAddress.Parse("1.1.1.1"), 80, null, null);
+                        using (var wait = pending.AsyncWaitHandle)
                         {
-                            int b = stream.ReadByte();
-                            if (b < 0) break;
-                            header.Append((char)b);
-                            int n = header.Length;
-                            if (n >= 4 && header[n-4] == '\r' && header[n-3] == '\n' && header[n-2] == '\r' && header[n-1] == '\n') break;
+                            int signalled = WaitHandle.WaitAny(new WaitHandle[] { wait, token.WaitHandle }, 2000);
+                            if (signalled != 0) return null;
                         }
-                        string h = header.ToString();
-                        if (!Regex.IsMatch(h, @"^HTTP/1\.[01] 30[12378]\b")) return null;
-                        var match = Regex.Match(h, @"(?im)^Location:[ \t]*([^\r\n]+)");
-                        string location = match.Success ? match.Groups[1].Value.Trim() : "";
-                        return IsCampusRedirect(location, portalHost, a.Ip) ? location : null;
+                        token.ThrowIfCancellationRequested();
+                        socket.EndConnect(pending);
+                        using (var stream = new NetworkStream(socket))
+                        {
+                            var clock = System.Diagnostics.Stopwatch.StartNew();
+                            stream.WriteTimeout = 1000;
+                            var request = Encoding.ASCII.GetBytes("GET / HTTP/1.0\r\nHost: 1.1.1.1\r\nConnection: close\r\n\r\n");
+                            stream.Write(request, 0, request.Length);
+                            var header = new StringBuilder();
+                            for (int i = 0; i < 8192; i++)
+                            {
+                                token.ThrowIfCancellationRequested();
+                                int remaining = CampusRedirectDeadlineMs - (int)clock.ElapsedMilliseconds;
+                                if (remaining <= 0) return null;
+                                stream.ReadTimeout = Math.Min(500, remaining);
+                                int b = stream.ReadByte();
+                                if (b < 0) break;
+                                header.Append((char)b);
+                                int n = header.Length;
+                                if (n >= 4 && header[n - 4] == '\r' && header[n - 3] == '\n' &&
+                                    header[n - 2] == '\r' && header[n - 1] == '\n') break;
+                            }
+                            token.ThrowIfCancellationRequested();
+                            string h = header.ToString();
+                            if (!Regex.IsMatch(h, @"^HTTP/1\.[01] 30[12378]\b")) return null;
+                            var match = Regex.Match(h, @"(?im)^Location:[ \t]*([^\r\n]+)");
+                            string location = match.Success ? match.Groups[1].Value.Trim() : "";
+                            return IsCampusRedirect(location, portalHost, a.Ip) ? location : null;
+                        }
                     }
                 }
+                catch (OperationCanceledException) { return null; }
+                catch (Exception) { return null; }
             }
-            catch (Exception) { return null; }
         }
 
         static string ProfileField(string page, string field)
@@ -596,32 +730,43 @@ namespace CampusAuth
 
         public static bool AllowsAutomaticTemplate(string template, string carrier)
         {
-            bool user = false, pass = false, offer = false, selector = false;
-            foreach (Match m in Regex.Matches(template ?? "", @"(?is)<(?:input|select|option)\b[^>]*>"))
+            if (String.IsNullOrWhiteSpace(template) || template.Length > 262144) return false;
+            if (Regex.IsMatch(template, @"(?is)<\s*(?:textarea|button)\b")) return false;
+
+            int userCount = 0, passCount = 0, selectorCount = 0, carrierCount = 0;
+            foreach (Match match in Regex.Matches(template, @"(?is)<input\b[^>]*>"))
             {
-                string tag = m.Value;
+                string tag = match.Value;
                 string name = (Attr(tag, "name") ?? "").ToLowerInvariant();
-                if (tag.StartsWith("<input", StringComparison.OrdinalIgnoreCase))
+                string type = (Attr(tag, "type") ?? "").ToLowerInvariant();
+                if (name == "ddddd" && type == "text") userCount++;
+                else if (name == "upass" && type == "password") passCount++;
+                else if (name == "captcha")
                 {
-                    if (name == "ddddd") user = true;
-                    if (name == "upass" && String.Equals(Attr(tag, "type"),"password",StringComparison.OrdinalIgnoreCase)) pass = true;
-                    if (name == "captcha")
-                    {
-                        if (!Regex.IsMatch(Attr(tag, "style") ?? "", @"(?i)(?:^|;)\s*display\s*:\s*none(?:\s*!important)?\s*(?:;|$)")) return false;
-                    }
-                    else if (Regex.IsMatch(name, "captcha|verify|otp|totp|mfa|sms|^c1$|authorize|agreement|consent")) return false;
+                    bool hiddenType = type == "hidden";
+                    bool hiddenStyle = Regex.IsMatch(Attr(tag, "style") ?? "",
+                        @"(?i)(?:^|;)\s*display\s*:\s*none(?:\s*!important)?\s*(?:;|$)");
+                    if (!hiddenType && !hiddenStyle) return false;
                 }
-                if (tag.StartsWith("<select", StringComparison.OrdinalIgnoreCase) && name == "isp_select") selector = true;
-                if (tag.StartsWith("<option", StringComparison.OrdinalIgnoreCase) && Attr(tag, "value") == carrier) offer = true;
+                else return false;
             }
-            bool scoped = false;
-            foreach(Match match in Regex.Matches(template ?? "", @"(?is)(<select\b[^>]*>)(.*?)</select>"))
+
+            foreach (Match match in Regex.Matches(template, @"(?is)<select\b[^>]*>"))
             {
-                if (!String.Equals(Attr(match.Groups[1].Value,"name"),"ISP_select",StringComparison.OrdinalIgnoreCase)) continue;
-                foreach(Match option in Regex.Matches(match.Groups[2].Value,@"(?is)<option\b[^>]*>"))
-                    if(Attr(option.Value,"value")==carrier) scoped = true;
+                if (!String.Equals(Attr(match.Value, "name"), "ISP_select", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                selectorCount++;
             }
-            return user && pass && selector && offer && scoped;
+
+            foreach (Match match in Regex.Matches(template, @"(?is)<select\b[^>]*>(.*?)</select>"))
+            {
+                string open = Regex.Match(match.Value, @"(?is)^<select\b[^>]*>").Value;
+                if (!String.Equals(Attr(open, "name"), "ISP_select", StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (Match option in Regex.Matches(match.Groups[1].Value, @"(?is)<option\b[^>]*>"))
+                    if (String.Equals(Attr(option.Value, "value"), carrier, StringComparison.Ordinal)) carrierCount++;
+            }
+
+            return userCount == 1 && passCount == 1 && selectorCount == 1 && carrierCount == 1;
         }
 
         static string QueryValue(Uri u, string key)
@@ -649,29 +794,28 @@ namespace CampusAuth
 
         public static Dictionary<string,object> BrowserJson(HttpResult r)
         {
-            if (!r.Ok || r.Code != 200 || r.Body.Length > 131072) return null;
+            if (r == null || !r.Ok || r.Code != 200 || String.IsNullOrEmpty(r.Body) || r.Body.Length > 131072) return null;
             string body = r.Body.Trim();
             const string prefix = "campus_cb(";
-            if (body.StartsWith(prefix, StringComparison.Ordinal) && (body.EndsWith(")") || body.EndsWith(");")))
-                body = body.Substring(prefix.Length, body.Length-prefix.Length-(body.EndsWith(");")?2:1)).Trim();
-            if (!body.StartsWith("{") || !body.EndsWith("}")) return null;
-            try { return new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string,object>>(body); }
-            catch (Exception)
+            if (body.StartsWith(prefix, StringComparison.Ordinal))
             {
-                // Read only the expected scalar flags from this exact portal envelope.
-                var output = new Dictionary<string,object>();
-                var flags = new Dictionary<string,object>();
-                foreach (string key in new [] {"program_index","page_index","login_method","en_md5","password_cut","register_mode","ac_logout","result","code"})
-                {
-                    var fields = Regex.Matches(body, @"""" + key + @"""\s*:\s*(?:""([A-Za-z0-9_-]{1,40})""|([0-9]{1,8}))\s*(?=[,}])");
-                    if (fields.Count != 1) continue;
-                    var m = fields[0];
-                    string value = m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value;
-                    if (key == "result" || key == "code") output.Add(key,value); else flags.Add(key,value);
-                }
-                if (flags.Count >= 5 && Regex.IsMatch(body, @"""data""\s*:\s*\{")) output.Add("data",flags);
-                return output;
+                if (!(body.EndsWith(")") || body.EndsWith(");"))) return null;
+                body = body.Substring(prefix.Length, body.Length - prefix.Length - (body.EndsWith(");") ? 2 : 1)).Trim();
             }
+            if (!body.StartsWith("{") || !body.EndsWith("}")) return null;
+
+            string[] critical = { "data", "program_index", "page_index", "login_method", "en_md5", "password_cut", "result", "code" };
+            foreach (string key in critical)
+                if (Regex.Matches(body, "\"" + Regex.Escape(key) + "\"\\s*:").Count > 1) return null;
+
+            try
+            {
+                var serializer = new JavaScriptSerializer();
+                serializer.MaxJsonLength = 131072;
+                serializer.RecursionLimit = 32;
+                return serializer.Deserialize<Dictionary<string, object>>(body);
+            }
+            catch (Exception) { return null; }
         }
 
         static string RecordValue(Dictionary<string,object> data, string key)
@@ -680,74 +824,92 @@ namespace CampusAuth
             return data != null && data.TryGetValue(key,out value) ? Convert.ToString(value,CultureInfo.InvariantCulture) : "";
         }
 
-        public static string ModernLogin(Cfg cfg, Adapter a, out bool verified, bool submit)
+        public static string ModernLogin(Cfg cfg, Adapter a, out bool verified, bool submit,
+                                         CancellationToken cancellationToken = default(CancellationToken))
         {
             verified = false;
             const string host = DefaultHost;
             const string baseUrl = "http://10.1.1.10:801/eportal/";
-            if (!SupportsPortal(cfg) || !AllowedCampusAdapter(cfg,a))
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!SupportsPortal(cfg) || !AllowedCampusAdapter(cfg, a, cancellationToken))
                 return "未确认选中的校园网卡或校园 Wi-Fi，未提交";
-            string landing = CampusRedirect(host,a);
+            if (!cfg.GetBool("portal.allowInsecureHttp", false))
+                return "学校旧版门户使用 HTTP，默认禁止明文提交密码；确认网络可信后，可在配置中明确启用风险选项。";
+            string landing = CampusRedirect(host, a, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (landing == null) return "未检测到需认证的校园网络，未提交";
-            var page = Http(landing,"GET",null,a.Ip,4500,false,null);
-            if (!page.Ok || page.Code != 200 || BrowserLoginEndpoint(page.Body,host) == null)
+            var page = Http(landing, "GET", null, a.Ip, 4500, false, null, cancellationToken);
+            if (!page.Ok || page.Code != 200 || BrowserLoginEndpoint(page.Body, host) == null)
                 return "未确认学校认证页版本，请用浏览器";
             var uri = new Uri(landing);
-            string controller = QueryValue(uri,"wlanacip");
-            string acName = QueryValue(uri,"wlanacname") ?? "";
-            string mac = QueryValue(uri,"wlanusermac");
+            string controller = QueryValue(uri, "wlanacip");
+            string acName = QueryValue(uri, "wlanacname") ?? "";
+            string mac = QueryValue(uri, "wlanusermac");
             IPAddress addr;
-            if (String.IsNullOrEmpty(controller) || !IPAddress.TryParse(controller,out addr) ||
-                controller != (a.Wireless ? cfg.Get("wireless.acIp",cfg.Get("portal.acIp","")) : cfg.Get("portal.acIp","")) || !Regex.IsMatch(mac ?? "", @"^[0-9A-Fa-f:-]{12,17}$") ||
-                !String.Equals(Regex.Replace(mac,"[:-]",""),Regex.Replace(a.Mac,"[:-]",""), StringComparison.OrdinalIgnoreCase))
+            if (String.IsNullOrEmpty(controller) || !IPAddress.TryParse(controller, out addr) ||
+                controller != (a.Wireless ? cfg.Get("wireless.acIp", cfg.Get("portal.acIp", "")) : cfg.Get("portal.acIp", "")) ||
+                !Regex.IsMatch(mac ?? "", @"^[0-9A-Fa-f:-]{12,17}$") ||
+                !String.Equals(Regex.Replace(mac, "[:-]", ""), Regex.Replace(a.Mac, "[:-]", ""), StringComparison.OrdinalIgnoreCase))
                 return "门户与本机网卡信息不一致，未提交";
-            string account = cfg.Get("account","");
-            string carrier = cfg.Get("carrier","");
+            string account = cfg.Get("account", "");
+            string carrier = cfg.Get("carrier", "");
             if (account.Contains("@"))
             {
                 var split = account.LastIndexOf('@');
                 carrier = account.Substring(split);
-                account = account.Substring(0,split);
+                account = account.Substring(0, split);
             }
-            if (!Regex.IsMatch(account,@"^[A-Za-z0-9_.-]{1,80}$") || !Regex.IsMatch(carrier,@"^(?:|@[A-Za-z0-9_.-]{1,20})$"))
+            if (!Regex.IsMatch(account, @"^[A-Za-z0-9_.-]{1,80}$") || !Regex.IsMatch(carrier, @"^(?:|@[A-Za-z0-9_.-]{1,20})$"))
                 return "账号或运营商配置无法验证，未提交";
-            string configQuery = EncodeQuery("program_index","","wlan_vlan_id","0","wlan_user_ip",Convert.ToBase64String(Encoding.UTF8.GetBytes(a.Ip)),
-                "wlan_user_ipv6","","wlan_user_ssid","","wlan_user_areaid","","wlan_ac_ip",Convert.ToBase64String(Encoding.UTF8.GetBytes(controller)),
-                "wlan_ap_mac","","gw_id","","callback","campus_cb");
-            var response = BrowserJson(Http(baseUrl+"portal/page/loadConfig?"+configQuery,"GET",null,a.Ip,5000,false,landing));
+            string configQuery = EncodeQuery("program_index", "", "wlan_vlan_id", "0", "wlan_user_ip",
+                Convert.ToBase64String(Encoding.UTF8.GetBytes(a.Ip)), "wlan_user_ipv6", "", "wlan_user_ssid", "",
+                "wlan_user_areaid", "", "wlan_ac_ip", Convert.ToBase64String(Encoding.UTF8.GetBytes(controller)),
+                "wlan_ap_mac", "", "gw_id", "", "callback", "campus_cb");
+            var response = BrowserJson(Http(baseUrl + "portal/page/loadConfig?" + configQuery, "GET", null,
+                a.Ip, 5000, false, landing, cancellationToken));
             object d;
-            if(response == null || !response.TryGetValue("data",out d)) return "无法读取认证配置，请用浏览器";
-            var data = d as Dictionary<string,object>;
-            string program = RecordValue(data,"program_index"), index = RecordValue(data,"page_index");
-            if (RecordValue(data,"login_method") != "1" || RecordValue(data,"en_md5") != "0" || RecordValue(data,"password_cut") != "0" ||
-                !Regex.IsMatch(program,@"^[A-Za-z0-9_-]{1,40}$") || !Regex.IsMatch(index,@"^[A-Za-z0-9_-]{1,40}$"))
+            if (response == null || !response.TryGetValue("data", out d)) return "无法读取认证配置，请用浏览器";
+            var data = d as Dictionary<string, object>;
+            string program = RecordValue(data, "program_index"), index = RecordValue(data, "page_index");
+            if (RecordValue(data, "login_method") != "1" || RecordValue(data, "en_md5") != "0" ||
+                RecordValue(data, "password_cut") != "0" ||
+                !Regex.IsMatch(program, @"^[A-Za-z0-9_-]{1,40}$") ||
+                !Regex.IsMatch(index, @"^[A-Za-z0-9_-]{1,40}$"))
                 return "认证方式需要浏览器确认，未提交";
-            var template = Http(baseUrl+"extern/"+program+"/"+index+"/pc.js","GET",null,a.Ip,5000,false,landing);
-            if (!template.Ok || template.Code != 200 || !AllowsAutomaticTemplate(template.Body,carrier))
-                return "认证页含额外验证或选项不匹配，请用浏览器";
+            var template = Http(baseUrl + "extern/" + program + "/" + index + "/pc.js", "GET", null,
+                a.Ip, 5000, false, landing, cancellationToken);
+            if (!template.Ok || template.Code != 200 || !AllowsAutomaticTemplate(template.Body, carrier))
+                return "认证页含额外验证或不支持的表单结构，请用浏览器";
             if (!submit) return "已验证网页配置和表单，未提交";
-            if (!AllowedCampusAdapter(cfg,a) || CampusRedirect(host,a) == null) return "网络状态已变，未提交";
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!AllowedCampusAdapter(cfg, a, cancellationToken) || CampusRedirect(host, a, cancellationToken) == null)
+                return "网络状态已变，未提交";
+            cancellationToken.ThrowIfCancellationRequested();
             string password = DecryptPassword(cfg);
-            if (String.IsNullOrEmpty(password)) return "未保存本机密码，请用浏览器";
-            string qs=EncodeQuery("login_method","1","user_account",account+carrier,"user_password",password,
-                "wlan_user_ip",a.Ip,"wlan_user_ipv6","","wlan_user_mac",mac,"wlan_ac_ip",controller,
-                "wlan_ac_name",acName,"jsVersion","4.2","terminal_type","1","lang","zh-cn","callback","campus_cb");
-            var reply = BrowserJson(Http(baseUrl+"portal/login?"+qs,"GET",null,a.Ip,10000,false,landing));
-            string accepted = RecordValue(reply,"result");
+            if (String.IsNullOrEmpty(password)) return "未保存 DPAPI 加密密码，请重新输入并保存";
+            // The legacy NCWU portal requires this GET contract. HTTP cannot protect the query from network observers or server logs.
+            string qs = EncodeQuery("login_method", "1", "user_account", account + carrier, "user_password", password,
+                "wlan_user_ip", a.Ip, "wlan_user_ipv6", "", "wlan_user_mac", mac, "wlan_ac_ip", controller,
+                "wlan_ac_name", acName, "jsVersion", "4.2", "terminal_type", "1", "lang", "zh-cn",
+                "callback", "campus_cb");
+            var reply = BrowserJson(Http(baseUrl + "portal/login?" + qs, "GET", null, a.Ip, 10000,
+                false, landing, cancellationToken));
+            string accepted = RecordValue(reply, "result");
             if (accepted != "1" && accepted != "ok")
             {
-                string code = RecordValue(reply,"code");
-                return Regex.IsMatch(code,@"^[0-9]{1,5}$") ? "门户未确认登录（代码 "+code+"），请用浏览器" : "门户未确认登录，请用浏览器";
+                string code = RecordValue(reply, "code");
+                return Regex.IsMatch(code, @"^[0-9]{1,5}$")
+                    ? "门户未确认登录（代码 " + code + "），请用浏览器"
+                    : "门户未确认登录，请用浏览器";
             }
-            System.Threading.Thread.Sleep(1200);
-            verified = CampusRedirect(host,a) == null && CheckPublic(a);
+            if (cancellationToken.WaitHandle.WaitOne(1200)) cancellationToken.ThrowIfCancellationRequested();
+            verified = CampusRedirect(host, a, cancellationToken) == null && CheckPublic(a, cancellationToken);
             return verified ? "新版登录成功，校园网外网已验证" : "门户返回成功，但该网卡的外网未通过验证";
         }
 
-
         public static bool CanAutoAttempt(PortalState st, bool alreadyAttempted)
         {
-            return !alreadyAttempted && st.State == "offline" && st.Detail.Contains("送回校园网认证页");
+            return st != null && !alreadyAttempted && st.State == "offline" && st.CaptiveRedirect;
         }
 
         static T SafeProbe<T>(Func<CancellationToken, T> probe, CancellationToken token, T fallback)
@@ -764,29 +926,51 @@ namespace CampusAuth
             Func<CancellationToken, string> findRedirect,
             Func<CancellationToken, HttpResult> readPortal,
             Func<CancellationToken, bool> readInternet,
-            int deadlineMs = NetworkProbeDeadlineMs)
+            int deadlineMs = NetworkProbeDeadlineMs,
+            CancellationToken externalToken = default(CancellationToken))
         {
-            using (var cancellation = new CancellationTokenSource())
+            using (var cancellation = CancellationTokenSource.CreateLinkedTokenSource(externalToken))
             {
                 CancellationToken token = cancellation.Token;
-                var redirect = Task.Factory.StartNew(() => SafeProbe(findRedirect, token, (string)null), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
-                var portal = Task.Factory.StartNew(() => SafeProbe(readPortal, token, new HttpResult { Ok = false, Error = "ProbeFailed" }), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
-                var internet = Task.Factory.StartNew(() => SafeProbe(readInternet, token, false), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+                var redirect = Task.Factory.StartNew(() => SafeProbe(findRedirect, token, (string)null),
+                    CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+                var portal = Task.Factory.StartNew(() => SafeProbe(readPortal, token,
+                    new HttpResult { Ok = false, Error = "ProbeFailed" }),
+                    CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+                var internet = Task.Factory.StartNew(() => SafeProbe(readInternet, token, false),
+                    CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
                 Task[] probes = { redirect, portal, internet };
+                var clock = System.Diagnostics.Stopwatch.StartNew();
 
-                if (!Task.WaitAll(probes, Math.Max(1, deadlineMs)))
+                while (!Task.WaitAll(probes, 100))
                 {
-                    cancellation.Cancel();
-                    try { Task.WaitAll(probes, 1500); } catch (AggregateException) { }
-                    return new PortalState
+                    if (externalToken.IsCancellationRequested)
                     {
-                        State = "unknown",
-                        Detail = "网络探测超时，已取消未完成请求；未尝试登录"
-                    };
+                        cancellation.Cancel();
+                        try { Task.WaitAll(probes, 1500); } catch (AggregateException) { }
+                        throw new OperationCanceledException(externalToken);
+                    }
+                    if (clock.ElapsedMilliseconds >= Math.Max(1, deadlineMs))
+                    {
+                        cancellation.Cancel();
+                        try { Task.WaitAll(probes, 1500); } catch (AggregateException) { }
+                        return new PortalState
+                        {
+                            State = "unknown",
+                            Detail = "网络探测超时，已取消未完成请求；未尝试登录"
+                        };
+                    }
                 }
+                externalToken.ThrowIfCancellationRequested();
 
                 if (redirect.Result != null)
-                    return new PortalState { State = "offline", Marker = "0", Detail = "公网请求被送回校园网认证页，尚未放行" };
+                    return new PortalState
+                    {
+                        State = "offline",
+                        Marker = "0",
+                        CaptiveRedirect = true,
+                        Detail = "公网请求被送回校园网认证页，尚未放行"
+                    };
 
                 var result = ClassifyState(portal.Result, internet.Result);
                 if (internet.Result && result.State == "offline")
@@ -797,15 +981,17 @@ namespace CampusAuth
             }
         }
 
-        public static PortalState GetState(Cfg cfg, Adapter a)
+        public static PortalState GetState(Cfg cfg, Adapter a, CancellationToken cancellationToken = default(CancellationToken))
         {
             const string host = DefaultHost;
-            if(!SupportsPortal(cfg))
+            if (!SupportsPortal(cfg))
                 return new PortalState { Detail = "不是本工具支持的 NCWU 校园网门户，未发出探测" };
             return CollectNetworkState(
                 token => CampusRedirect(host, a, token),
                 token => Http("http://" + host + "/", "GET", null, a.Ip, 3500, false, null, token),
-                token => CheckPublic(a, token));
+                token => CheckPublic(a, token),
+                NetworkProbeDeadlineMs,
+                cancellationToken);
         }
 
         // 密码：GUI 写 passwordEncC(Base64)，命令行写 passwordEnc(十六进制)，两种都认
@@ -846,7 +1032,13 @@ namespace CampusAuth
                 }
                 catch { return ""; }
             }
-            return cfg.Get("password", "");
+            return "";
+        }
+
+        public static bool HasLegacyPlaintextPassword(Cfg cfg)
+        {
+            object value = cfg.GetRaw("password");
+            return value is string && !String.IsNullOrEmpty((string)value);
         }
 
         public static bool EncryptPassword(Cfg cfg, string pwd)
@@ -864,7 +1056,8 @@ namespace CampusAuth
 
         static byte[] HexToBytes(string hex)
         {
-            hex = Regex.Replace(hex, "[^0-9a-fA-F]", "");
+            if (String.IsNullOrEmpty(hex) || hex.Length % 2 != 0 || !Regex.IsMatch(hex, @"^[0-9a-fA-F]+$"))
+                throw new FormatException("Invalid DPAPI hex blob");
             int n = hex.Length / 2;
             byte[] b = new byte[n];
             for (int i = 0; i < n; i++) b[i] = byte.Parse(hex.Substring(i * 2, 2), NumberStyles.HexNumber);
