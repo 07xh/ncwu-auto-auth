@@ -652,7 +652,7 @@ namespace CampusAuth
                 });
                 if(answer == null || IsDisposed || !IsHandleCreated) return;
                 var m = answer.Exit < 0 ? Match.Empty :
-                    Regex.Match(answer.StdOut ?? "", @"(?m)^STATE=([A-Za-z]+) RESULT=([A-Za-z_]+)\\s*$");
+                    Regex.Match(answer.StdOut ?? "", @"(?m)^STATE=([A-Za-z]+) RESULT=([A-Za-z_]+)\s*$");
                 string state=m.Success?m.Groups[1].Value:"Unknown";
                 string result = m.Success ? m.Groups[2].Value :
                     (answer.Exit == -1 ? "TIMEOUT" : answer.Exit == -2 ? "OUTPUT_LIMIT" : answer.Exit == -3 ? "READ_ERROR" : "UNAVAILABLE");
