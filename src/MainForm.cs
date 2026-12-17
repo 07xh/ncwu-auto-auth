@@ -17,8 +17,8 @@ namespace CampusAuth
 
         Cfg cfg;
         List<Adapter> adapters = new List<Adapter>();
-        Timer tmrAuto = new Timer();
-        Timer tmrSched = new Timer();
+        System.Windows.Forms.Timer tmrAuto = new System.Windows.Forms.Timer();
+        System.Windows.Forms.Timer tmrSched = new System.Windows.Forms.Timer();
         bool busy;
         bool loading;
         readonly CancellationTokenSource lifetime = new CancellationTokenSource();
