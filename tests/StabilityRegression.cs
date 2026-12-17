@@ -39,7 +39,21 @@ namespace CampusAuth
                 if (malformed.CanSave || malformed.Save() || File.ReadAllText(shapePath) != wrongShape)
                     throw new Exception("valid JSON with malformed section shape was accepted");
 
-                var fields = "<input name=\"DDDDD\" type=\"text\"><input name=\"upass\" type=\"PASSWORD\"><input name=\"captcha\" style=\"display:none\">";
+                string oversizedPath = Path.Combine(dir, "oversized.json");
+                File.WriteAllText(oversizedPath, new string(' ', Cfg.MaxConfigBytesForTest + 1), new UTF8Encoding(false));
+                var oversized = Cfg.Load(oversizedPath);
+                if (oversized.CanSave || oversized.Save()) throw new Exception("oversized config was not rejected");
+
+                string wrongTypePath = Path.Combine(dir, "wrong-type.json");
+                File.WriteAllText(wrongTypePath, "{\"portal\":{\"port\":\"80\"}}", new UTF8Encoding(false));
+                if (Cfg.Load(wrongTypePath).CanSave) throw new Exception("wrong config field type was accepted");
+
+                var legacy = new Cfg();
+                legacy.Set("password", "plaintext-must-not-be-used");
+                if (Portal.DecryptPassword(legacy) != "" || !Portal.HasLegacyPlaintextPassword(legacy))
+                    throw new Exception("legacy plaintext password was still readable");
+
+                var fields = "<input name=\"DDDDD\" type=\"text\"><input name=\"upass\" type=\"PASSWORD\"><input name=\"captcha\" type=\"hidden\">";
                 if (!Portal.AllowsAutomaticTemplate(fields + "<select name=\"ISP_select\"><option value=\"@cmcc\">X</option></select>", "@cmcc") ||
                     Portal.AllowsAutomaticTemplate(fields + "<select name=\"ISP_select\"><option value=\"@unicom\">X</option></select><select name=\"Other\"><option value=\"@cmcc\">Y</option></select>", "@cmcc"))
                     throw new Exception("ISP field validation failed");
