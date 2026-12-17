@@ -108,6 +108,8 @@ namespace CampusAuth
             Shown += delegate
             {
                 LoadConfigToUi();
+                if (!cfg.CanSave)
+                    Log("配置文件读取失败（" + cfg.LoadError + "），已禁用自动认证和配置保存。请先备份并修复 config.json，再重新启动。");
                 RefreshAdapters();
                 RefreshStatus();
             };
@@ -349,6 +351,11 @@ namespace CampusAuth
 
         void SaveSettings()
         {
+            if (!cfg.CanSave)
+            {
+                Log("配置文件无效，已拒绝保存，原文件未修改。请先修复 config.json 并重新启动。");
+                return;
+            }
             if(!cfg.Save()) Log("配置写入失败，未保存；请检查目录写入权限");
         }
 
@@ -405,6 +412,11 @@ namespace CampusAuth
 
         void SaveConfigUi()
         {
+            if (!cfg.CanSave)
+            {
+                Log("配置文件无法解析，拒绝覆盖原文件。请先备份并修复 config.json，再重新启动。");
+                return;
+            }
             Cfg draft=cfg.Snapshot();
             if(!ApplyCredentialSettings(draft,txtHost.Text.Trim(),txtAc.Text.Trim(),txtAccount.Text.Trim(),txtCarrier.Text.Trim(),
                 txtPassword.Text,SelectedAdapter(),Portal.EncryptPassword))
@@ -458,6 +470,11 @@ namespace CampusAuth
             if (busy) return;
             if (a == null) { if(userRequested) Log("没有可用网卡"); return; }
             Cfg snapshot = cfg.Snapshot();
+            if (!snapshot.CanSave)
+            {
+                if (userRequested) Log("配置文件无效，已停止自动认证；请先修复 config.json。");
+                return;
+            }
             if (HoldAutomaticAuthentication(snapshot,userRequested)) { RefreshStatus(); return; }
             string id = a.Id ?? a.Name;
             if(userRequested) modernOutages.Remove(id);
@@ -619,7 +636,7 @@ namespace CampusAuth
 
         async void UpdateHotspot(Adapter a, bool start)
         {
-            if (a == null || hotspotBusy || IsDisposed || !IsHandleCreated || !Portal.SupportsPortal(cfg)) return;
+            if (a == null || hotspotBusy || IsDisposed || !IsHandleCreated || !cfg.CanSave || !Portal.SupportsPortal(cfg)) return;
             string script = Path.Combine(Application.StartupPath,"hotspot.ps1");
             if(!File.Exists(script)) return;
             Cfg snapshot = cfg.Snapshot();
