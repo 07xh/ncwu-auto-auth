@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace CampusAuth
 {
@@ -25,10 +27,21 @@ namespace CampusAuth
                 var timeout = Portal.RunChild(powershell, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + file + "\"", 250);
                 if (timeout.Exit != -1) throw new Exception("child process timeout was not enforced");
 
-                Console.WriteLine("PASS independent pipes, normal output and 64 Ki-character per-stream cap");
+                using (var cancellation = new CancellationTokenSource())
+                {
+                    File.WriteAllText(file, "Start-Sleep -Seconds 30");
+                    var running = Task.Factory.StartNew(() => Portal.RunChild(powershell,
+                        "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + file + "\"", 30000, cancellation.Token));
+                    Thread.Sleep(200);
+                    cancellation.Cancel();
+                    if (!running.Wait(5000) || running.Result.Exit != -4)
+                        throw new Exception("child process cancellation did not complete promptly");
+                }
+
+                Console.WriteLine("PASS independent pipes, bounded output, timeout and cancellation");
                 return 0;
             }
-            catch (Exception e) { Console.WriteLine(e.Message); return 1; }
+            catch (Exception error) { Console.WriteLine(error.Message); return 1; }
             finally { if (File.Exists(file)) File.Delete(file); }
         }
     }
