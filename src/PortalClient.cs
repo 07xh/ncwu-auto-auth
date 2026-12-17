@@ -153,9 +153,9 @@ namespace CampusAuth
 
             public void Dispose()
             {
-                if (handle == IntPtr.Zero) return;
-                try { CloseHandle(handle); } catch (Exception) { }
-                handle = IntPtr.Zero;
+                IntPtr current = Interlocked.Exchange(ref handle, IntPtr.Zero);
+                if (current == IntPtr.Zero) return;
+                try { CloseHandle(current); } catch (Exception) { }
             }
         }
 
