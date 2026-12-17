@@ -236,28 +236,36 @@ namespace CampusAuth
                                       int timeoutMs, bool follow, string referer,
                                       CancellationToken cancellationToken = default(CancellationToken))
         {
-            var timer = System.Diagnostics.Stopwatch.StartNew();
-            bool entered = false;
-            while (!entered)
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
-                if (cancellationToken.IsCancellationRequested)
-                    return new HttpResult { Error = "Cancelled", Ok = false };
-                int remaining = timeoutMs - (int)timer.ElapsedMilliseconds;
-                if (remaining <= 0)
-                    return new HttpResult { Error = "Timeout", Ok = false };
-                entered = System.Threading.Monitor.TryEnter(httpGate, Math.Min(100, remaining));
-            }
+                deadline.CancelAfter(Math.Max(1, timeoutMs));
+                CancellationToken token = deadline.Token;
+                var timer = System.Diagnostics.Stopwatch.StartNew();
+                bool entered = false;
+                while (!entered)
+                {
+                    if (token.IsCancellationRequested)
+                        return new HttpResult { Error = cancellationToken.IsCancellationRequested ? "Cancelled" : "Timeout", Ok = false };
+                    int remaining = timeoutMs - (int)timer.ElapsedMilliseconds;
+                    if (remaining <= 0)
+                        return new HttpResult { Error = "Timeout", Ok = false };
+                    entered = System.Threading.Monitor.TryEnter(httpGate, Math.Min(100, remaining));
+                }
 
-            try
-            {
-                int remaining = Math.Max(1, timeoutMs - (int)timer.ElapsedMilliseconds);
-                return HttpLocked(url, method, body, localIp, remaining, follow, referer, cancellationToken);
+                try
+                {
+                    int remaining = Math.Max(1, timeoutMs - (int)timer.ElapsedMilliseconds);
+                    var result = HttpLocked(url, method, body, localIp, remaining, follow, referer, token);
+                    if (token.IsCancellationRequested && !cancellationToken.IsCancellationRequested && !result.Ok && result.Error == "Cancelled")
+                        result.Error = "Timeout";
+                    return result;
+                }
+                catch (OperationCanceledException)
+                {
+                    return new HttpResult { Error = cancellationToken.IsCancellationRequested ? "Cancelled" : "Timeout", Ok = false };
+                }
+                finally { System.Threading.Monitor.Exit(httpGate); }
             }
-            catch (OperationCanceledException)
-            {
-                return new HttpResult { Error = "Cancelled", Ok = false };
-            }
-            finally { System.Threading.Monitor.Exit(httpGate); }
         }
 
         internal static string ReadBoundedBody(Stream input, int maxBytes)
@@ -434,14 +442,28 @@ namespace CampusAuth
                 var primary = Task.Factory.StartNew(() => ProbeHttps(a, "223.5.5.5", "dns.alidns.com", token));
                 var secondary = Task.Factory.StartNew(() => ProbeHttps(a, "1.12.12.12", "doh.pub", token));
                 Task<bool>[] probes = { primary, secondary };
-                while (true)
+                try
                 {
-                    token.ThrowIfCancellationRequested();
-                    int first = Task.WaitAny(probes, 100);
-                    if (first < 0) continue;
-                    if (probes[first].Result) return true;
-                    int other = 1 - first;
-                    if (probes[other].IsCompleted) return probes[other].Result;
+                    while (true)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        int first = Task.WaitAny(probes, 100);
+                        if (first < 0) continue;
+                        if (probes[first].Result)
+                        {
+                            deadline.Cancel();
+                            try { Task.WaitAll(probes, 500); } catch (AggregateException) { }
+                            return true;
+                        }
+                        int other = 1 - first;
+                        if (probes[other].IsCompleted) return probes[other].Result;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    deadline.Cancel();
+                    try { Task.WaitAll(probes, 500); } catch (AggregateException) { }
+                    throw;
                 }
             }
         }
