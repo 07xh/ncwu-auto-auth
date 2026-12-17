@@ -33,7 +33,7 @@ namespace CampusAuth
                 if (brokenCopy.CanSave || brokenCopy.Save()) throw new Exception("invalid state was lost in snapshot");
 
                 string shapePath = Path.Combine(dir, "wrong-shape.json");
-                string wrongShape = "{\\\"portal\\\":[]}";
+                string wrongShape = "{\"portal\":[]}";
                 File.WriteAllText(shapePath, wrongShape, new UTF8Encoding(false));
                 var malformed = Cfg.Load(shapePath);
                 if (malformed.CanSave || malformed.Save() || File.ReadAllText(shapePath) != wrongShape)
