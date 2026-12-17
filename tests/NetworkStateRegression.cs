@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace CampusAuth
 {
@@ -29,6 +30,22 @@ namespace CampusAuth
                     token => false);
                 if (blocked.State != "unknown" || Portal.CanAutoAttempt(blocked, false))
                     throw new Exception("unreachable portal must not submit password");
+
+                var badHttp = Portal.ClassifyState(new HttpResult { Ok = true, Code = 403, Body = "Dr.COMWebLoginID_1.htm" }, true);
+                if (badHttp.State != "internet_only") throw new Exception("non-200 portal response must not confirm authentication");
+
+                using (var external = new CancellationTokenSource())
+                {
+                    var cancelTask = Task.Factory.StartNew(() => Portal.CollectNetworkState(
+                        token => { token.WaitHandle.WaitOne(); return null; },
+                        token => { token.WaitHandle.WaitOne(); return new HttpResult { Ok = false }; },
+                        token => { token.WaitHandle.WaitOne(); return false; }, 5000, external.Token));
+                    external.CancelAfter(100);
+                    bool cancelled = false;
+                    try { cancelTask.Wait(3000); }
+                    catch (AggregateException error) { cancelled = error.InnerException is OperationCanceledException; }
+                    if (!cancelled) throw new Exception("external cancellation did not stop network probes");
+                }
 
                 var timed = Portal.CollectNetworkState(
                     token => { token.WaitHandle.WaitOne(); return null; },
