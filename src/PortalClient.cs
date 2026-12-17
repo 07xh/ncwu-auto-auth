@@ -887,7 +887,7 @@ namespace CampusAuth
             cancellationToken.ThrowIfCancellationRequested();
             string password = DecryptPassword(cfg);
             if (String.IsNullOrEmpty(password)) return "未保存 DPAPI 加密密码，请重新输入并保存";
-            // The legacy NCWU portal requires this GET contract. HTTP cannot protect the query from network observers or server logs.
+            // Preserve the current legacy GET contract until the portal's POST/HTTPS support is verified. HTTP does not protect this query.
             string qs = EncodeQuery("login_method", "1", "user_account", account + carrier, "user_password", password,
                 "wlan_user_ip", a.Ip, "wlan_user_ipv6", "", "wlan_user_mac", mac, "wlan_ac_ip", controller,
                 "wlan_ac_name", acName, "jsVersion", "4.2", "terminal_type", "1", "lang", "zh-cn",
