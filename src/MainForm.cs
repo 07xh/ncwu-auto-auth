@@ -653,7 +653,8 @@ namespace CampusAuth
                 if(answer == null || IsDisposed || !IsHandleCreated) return;
                 var m=Regex.Match(answer.StdOut ?? "",@"(?m)^STATE=([A-Za-z]+) RESULT=([A-Za-z_]+)\s*$");
                 string state=m.Success?m.Groups[1].Value:"Unknown";
-                string result=m.Success?m.Groups[2].Value:(answer.Exit==-1?"TIMEOUT":"UNAVAILABLE");
+                string result = m.Success ? m.Groups[2].Value :
+                    (answer.Exit == -1 ? "TIMEOUT" : answer.Exit == -2 ? "OUTPUT_LIMIT" : answer.Exit == -3 ? "READ_ERROR" : "UNAVAILABLE");
                 if(state=="On" && (lastHotspotState!="On" || result=="STARTED")) Log("Windows 移动热点：已开启");
                 else if(state=="Off" && lastHotspotState!="Off") Log("Windows 移动热点：未开启");
                 else if(state=="Unknown" && lastHotspotState!="Unknown") Log("无法读取 Windows 热点状态");
