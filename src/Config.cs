@@ -12,6 +12,8 @@ namespace CampusAuth
     {
         public Dictionary<string, object> Root = new Dictionary<string, object>();
         public string FilePath = "";
+        public bool CanSave = true;
+        public string LoadError = "";
 
         static JavaScriptSerializer Ser()
         {
@@ -30,9 +32,14 @@ namespace CampusAuth
                 {
                     string txt = File.ReadAllText(path, Encoding.UTF8);
                     var d = Ser().Deserialize<Dictionary<string, object>>(txt);
-                    if (d != null) c.Root = d;
+                    if (d == null) throw new InvalidDataException("Configuration root must be a JSON object.");
+                    c.Root = d;
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    c.CanSave = false;
+                    c.LoadError = ex.GetType().Name;
+                }
             }
             return c;
         }
@@ -107,11 +114,18 @@ namespace CampusAuth
 
         public Cfg Snapshot()
         {
-            return new Cfg { FilePath = FilePath, Root = Ser().Deserialize<Dictionary<string,object>>(Ser().Serialize(Root)) };
+            return new Cfg
+            {
+                FilePath = FilePath,
+                Root = Ser().Deserialize<Dictionary<string,object>>(Ser().Serialize(Root)),
+                CanSave = CanSave,
+                LoadError = LoadError
+            };
         }
 
         public bool Save()
         {
+            if (!CanSave) return false;
             string temp = null;
             try
             {
