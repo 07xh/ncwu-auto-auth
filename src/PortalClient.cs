@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -77,6 +78,10 @@ namespace CampusAuth
             return cfg.Get("portal.host",DefaultHost) == DefaultHost && cfg.GetInt("portal.port",80)==80;
         }
 
+        internal const int MaxChildOutputChars = 65536;
+        internal const int MaxHttpResponseBytes = 1024 * 1024;
+        internal const int NetworkProbeDeadlineMs = 10000;
+
         internal sealed class ChildResult
         {
             public int Exit;
@@ -84,23 +89,67 @@ namespace CampusAuth
             public string StdErr;
         }
 
+        static Task<string> ReadChildStream(StreamReader reader, TaskCompletionSource<bool> outputLimit)
+        {
+            return Task.Factory.StartNew(delegate
+            {
+                var captured = new StringBuilder();
+                var buffer = new char[4096];
+                int count;
+                while ((count = reader.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    int remaining = MaxChildOutputChars - captured.Length;
+                    int keep = Math.Min(count, Math.Max(0, remaining));
+                    if (keep > 0) captured.Append(buffer, 0, keep);
+                    if (keep < count) outputLimit.TrySetResult(true);
+                }
+                return captured.ToString();
+            });
+        }
+
+        static void KillChild(System.Diagnostics.Process process)
+        {
+            try { if (!process.HasExited) process.Kill(); } catch (Exception) { }
+        }
+
         internal static ChildResult RunChild(string exe,string args,int timeoutMs)
         {
-            var info=new System.Diagnostics.ProcessStartInfo(exe,args);
-            info.UseShellExecute=false;
-            info.CreateNoWindow=true;
-            info.RedirectStandardOutput=true;
-            info.RedirectStandardError=true;
-            using(var p=System.Diagnostics.Process.Start(info))
+            var info = new System.Diagnostics.ProcessStartInfo(exe,args);
+            info.UseShellExecute = false;
+            info.CreateNoWindow = true;
+            info.RedirectStandardOutput = true;
+            info.RedirectStandardError = true;
+            using (var p = System.Diagnostics.Process.Start(info))
             {
-                var output=p.StandardOutput.ReadToEndAsync();
-                var error=p.StandardError.ReadToEndAsync();
-                if(!p.WaitForExit(timeoutMs) || !Task.WaitAll(new Task[]{output,error},1000))
+                var outputLimit = new TaskCompletionSource<bool>();
+                var output = ReadChildStream(p.StandardOutput, outputLimit);
+                var error = ReadChildStream(p.StandardError, outputLimit);
+                var exited = Task.Factory.StartNew(delegate { p.WaitForExit(); });
+                int winner = Task.WaitAny(new Task[] { exited, outputLimit.Task }, Math.Max(1, timeoutMs));
+                bool timedOut = winner < 0;
+
+                if (timedOut || outputLimit.Task.IsCompleted) KillChild(p);
+                bool processExited = p.WaitForExit(1000);
+                if (!processExited)
                 {
-                    try {if(!p.HasExited)p.Kill();} catch(Exception){}
-                    return new ChildResult{Exit=-1,StdOut="",StdErr=""};
+                    KillChild(p);
+                    processExited = p.WaitForExit(1000);
                 }
-                return new ChildResult{Exit=p.ExitCode,StdOut=output.Result,StdErr=error.Result};
+
+                bool readersDone = false;
+                try { readersDone = Task.WaitAll(new Task[] { output, error }, 1000); }
+                catch (AggregateException) { readersDone = true; }
+
+                string stdout = output.Status == TaskStatus.RanToCompletion ? output.Result : "";
+                string stderr = error.Status == TaskStatus.RanToCompletion ? error.Result : "";
+
+                if (outputLimit.Task.IsCompleted)
+                    return new ChildResult { Exit = -2, StdOut = stdout, StdErr = stderr };
+                if (timedOut || !processExited)
+                    return new ChildResult { Exit = -1, StdOut = stdout, StdErr = stderr };
+                if (!readersDone || output.IsFaulted || error.IsFaulted)
+                    return new ChildResult { Exit = -3, StdOut = stdout, StdErr = stderr };
+                return new ChildResult { Exit = p.ExitCode, StdOut = stdout, StdErr = stderr };
             }
         }
 
@@ -181,87 +230,158 @@ namespace CampusAuth
             return list;
         }
 
-        static readonly object httpGate=new object();
-        public static HttpResult Http(string url, string method, byte[] body, string localIp,
-                                      int timeoutMs, bool follow, string referer)
-        {
-            lock (httpGate) return HttpLocked(url,method,body,localIp,timeoutMs,follow,referer);
-        }
+        static readonly object httpGate = new object();
 
-        static HttpResult HttpLocked(string url,string method,byte[] body,string localIp,int timeoutMs,bool follow,string referer)
+        public static HttpResult Http(string url, string method, byte[] body, string localIp,
+                                      int timeoutMs, bool follow, string referer,
+                                      CancellationToken cancellationToken = default(CancellationToken))
         {
-            ServicePoint point=null;
-            var res = new HttpResult();
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            bool entered = false;
+            while (!entered)
+            {
+                if (cancellationToken.IsCancellationRequested)
+                    return new HttpResult { Error = "Cancelled", Ok = false };
+                int remaining = timeoutMs - (int)timer.ElapsedMilliseconds;
+                if (remaining <= 0)
+                    return new HttpResult { Error = "Timeout", Ok = false };
+                entered = System.Threading.Monitor.TryEnter(httpGate, Math.Min(100, remaining));
+            }
+
             try
             {
-                var req = (HttpWebRequest)WebRequest.Create(url);
-                req.Proxy = null;
-                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-                req.KeepAlive = false;
-                req.ConnectionGroupName = localIp ?? String.Empty;
-                point=req.ServicePoint;
-                point.BindIPEndPointDelegate=null;
-                req.Method = method;
-                req.Timeout = timeoutMs;
-                req.ReadWriteTimeout = timeoutMs;
-                req.AllowAutoRedirect = follow;
-                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
-                if (referer != null) req.Referer = referer;
+                int remaining = Math.Max(1, timeoutMs - (int)timer.ElapsedMilliseconds);
+                return HttpLocked(url, method, body, localIp, remaining, follow, referer, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return new HttpResult { Error = "Cancelled", Ok = false };
+            }
+            finally { System.Threading.Monitor.Exit(httpGate); }
+        }
 
-                if (localIp != null)
+        internal static string ReadBoundedBody(Stream input, int maxBytes)
+        {
+            if (input == null) return "";
+            if (maxBytes < 0) throw new ArgumentOutOfRangeException("maxBytes");
+            using (var buffer = new MemoryStream())
+            {
+                var chunk = new byte[8192];
+                int total = 0;
+                while (true)
                 {
-                    IPAddress bind;
-                    if (IPAddress.TryParse(localIp, out bind))
+                    int remaining = maxBytes - total;
+                    int requested = remaining >= chunk.Length ? chunk.Length : remaining + 1;
+                    int count = input.Read(chunk, 0, requested);
+                    if (count <= 0) break;
+                    if (count > remaining) throw new InvalidDataException("ResponseTooLarge");
+                    buffer.Write(chunk, 0, count);
+                    total += count;
+                }
+                return Gbk.GetString(buffer.ToArray());
+            }
+        }
+
+        static void ReadHttpResponse(HttpWebResponse response, HttpResult result)
+        {
+            result.Code = (int)response.StatusCode;
+            result.Headers = response.Headers.ToString();
+            if (response.ContentLength > MaxHttpResponseBytes)
+                throw new InvalidDataException("ResponseTooLarge");
+            using (Stream stream = response.GetResponseStream())
+                result.Body = stream == null ? "" : ReadBoundedBody(stream, MaxHttpResponseBytes);
+            result.Ok = true;
+        }
+
+        static string HttpError(Exception error)
+        {
+            return error is InvalidDataException ? "ResponseTooLarge" : error.GetType().Name;
+        }
+
+        static HttpResult HttpLocked(string url, string method, byte[] body, string localIp,
+                                     int timeoutMs, bool follow, string referer,
+                                     CancellationToken cancellationToken)
+        {
+            ServicePoint point = null;
+            var result = new HttpResult();
+            HttpWebRequest request = null;
+            try
+            {
+                request = (HttpWebRequest)WebRequest.Create(url);
+                using (cancellationToken.Register(delegate
+                {
+                    try { request.Abort(); } catch (Exception) { }
+                }))
+                {
+                    request.Proxy = null;
+                    request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                    request.KeepAlive = false;
+                    request.ConnectionGroupName = localIp ?? String.Empty;
+                    point = request.ServicePoint;
+                    point.BindIPEndPointDelegate = null;
+                    request.Method = method;
+                    request.Timeout = timeoutMs;
+                    request.ReadWriteTimeout = timeoutMs;
+                    request.AllowAutoRedirect = follow;
+                    request.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+                    if (referer != null) request.Referer = referer;
+
+                    if (localIp != null)
                     {
-                        req.ServicePoint.BindIPEndPointDelegate =
-                            delegate(ServicePoint sp, IPEndPoint remote, int retry)
-                            {
-                                return new IPEndPoint(bind, 0);
-                            };
+                        IPAddress bind;
+                        if (IPAddress.TryParse(localIp, out bind))
+                        {
+                            request.ServicePoint.BindIPEndPointDelegate =
+                                delegate(ServicePoint sp, IPEndPoint remote, int retry)
+                                {
+                                    return new IPEndPoint(bind, 0);
+                                };
+                        }
                     }
-                }
 
-                if (body != null)
-                {
-                    req.ContentType = "application/x-www-form-urlencoded";
-                    req.ContentLength = body.Length;
-                    using (Stream s = req.GetRequestStream()) s.Write(body, 0, body.Length);
-                }
+                    if (body != null)
+                    {
+                        request.ContentType = "application/x-www-form-urlencoded";
+                        request.ContentLength = body.Length;
+                        using (Stream stream = request.GetRequestStream())
+                            stream.Write(body, 0, body.Length);
+                    }
 
-                using (var resp = (HttpWebResponse)req.GetResponse())
-                using (Stream rs = resp.GetResponseStream())
-                using (var sr = new StreamReader(rs, Gbk))
-                {
-                    res.Code = (int)resp.StatusCode;
-                    res.Headers = resp.Headers.ToString();
-                    res.Body = sr.ReadToEnd();
-                    res.Ok = true;
+                    using (var response = (HttpWebResponse)request.GetResponse())
+                        ReadHttpResponse(response, result);
                 }
             }
-            catch (WebException we)
+            catch (WebException error)
             {
-                var r = we.Response as HttpWebResponse;
-                if (r != null)
+                var response = error.Response as HttpWebResponse;
+                if (response != null)
                 {
                     try
                     {
-                        using (Stream rs = r.GetResponseStream())
-                        using (var sr = new StreamReader(rs, Gbk))
-                        {
-                            res.Body = sr.ReadToEnd();
-                            res.Headers = r.Headers.ToString();
-                        }
+                        using (response) ReadHttpResponse(response, result);
                     }
-                    catch { }
-                    res.Code = (int)r.StatusCode;
-                    res.Ok = true;
-                    try { r.Close(); } catch { }
+                    catch (Exception readError)
+                    {
+                        result.Error = HttpError(readError);
+                        result.Ok = false;
+                    }
                 }
-                else { res.Error = we.Status.ToString(); res.Ok = false; }
+                else
+                {
+                    result.Error = cancellationToken.IsCancellationRequested ? "Cancelled" : error.Status.ToString();
+                    result.Ok = false;
+                }
             }
-            catch (Exception ex) { res.Error = ex.GetType().Name; res.Ok = false; }
-            finally { if(point!=null) point.BindIPEndPointDelegate=null; }
-            return res;
+            catch (Exception error)
+            {
+                result.Error = HttpError(error);
+                result.Ok = false;
+            }
+            finally
+            {
+                if (point != null) point.BindIPEndPointDelegate = null;
+            }
+            return result;
         }
 
         public static string Marker(string body)
@@ -273,18 +393,21 @@ namespace CampusAuth
 
         const int IpUnicastIf = 31;
 
-        static bool ProbeHttps(Adapter a, string address, string host)
+        static bool ProbeHttps(Adapter a, string address, string host, CancellationToken cancellationToken)
         {
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (a.Index <= 0) return false;
                 using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                using (cancellationToken.Register(delegate { try { socket.Close(); } catch (Exception) { } }))
                 {
                     socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)IpUnicastIf, IPAddress.HostToNetworkOrder(a.Index));
                     socket.Bind(new IPEndPoint(IPAddress.Parse(a.Ip), 0));
                     var pending = socket.BeginConnect(IPAddress.Parse(address), 443, null, null);
                     using (var wait = pending.AsyncWaitHandle)
                         if (!wait.WaitOne(2500)) return false;
+                    cancellationToken.ThrowIfCancellationRequested();
                     socket.EndConnect(pending);
                     using (var stream = new NetworkStream(socket))
                     {
@@ -293,6 +416,7 @@ namespace CampusAuth
                         using (var ssl = new System.Net.Security.SslStream(stream, false))
                         {
                             ssl.AuthenticateAsClient(host, null, System.Security.Authentication.SslProtocols.Tls12, false);
+                            cancellationToken.ThrowIfCancellationRequested();
                             return ssl.IsAuthenticated;
                         }
                     }
@@ -301,13 +425,25 @@ namespace CampusAuth
             catch (Exception) { return false; }
         }
 
-        public static bool CheckPublic(Adapter a)
+        public static bool CheckPublic(Adapter a, CancellationToken cancellationToken = default(CancellationToken))
         {
-            var primary = Task.Factory.StartNew(() => ProbeHttps(a, "223.5.5.5", "dns.alidns.com"), System.Threading.CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
-            var secondary = Task.Factory.StartNew(() => ProbeHttps(a, "1.12.12.12", "doh.pub"), System.Threading.CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
-            Task<bool>[] probes={primary,secondary};
-            int first=Task.WaitAny(probes);
-            return probes[first].Result || probes[1-first].Result;
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                deadline.CancelAfter(5000);
+                CancellationToken token = deadline.Token;
+                var primary = Task.Factory.StartNew(() => ProbeHttps(a, "223.5.5.5", "dns.alidns.com", token));
+                var secondary = Task.Factory.StartNew(() => ProbeHttps(a, "1.12.12.12", "doh.pub", token));
+                Task<bool>[] probes = { primary, secondary };
+                while (true)
+                {
+                    token.ThrowIfCancellationRequested();
+                    int first = Task.WaitAny(probes, 100);
+                    if (first < 0) continue;
+                    if (probes[first].Result) return true;
+                    int other = 1 - first;
+                    if (probes[other].IsCompleted) return probes[other].Result;
+                }
+            }
         }
 
         public static bool PortalAuthenticated(PortalState state)
@@ -363,12 +499,14 @@ namespace CampusAuth
             return matches == 1;
         }
 
-        public static string CampusRedirect(string portalHost, Adapter a)
+        public static string CampusRedirect(string portalHost, Adapter a, CancellationToken cancellationToken = default(CancellationToken))
         {
             if(a.Index<=0) return null;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                using (cancellationToken.Register(delegate { try { socket.Close(); } catch (Exception) { } }))
                 {
                     socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)IpUnicastIf, IPAddress.HostToNetworkOrder(a.Index));
                     socket.Bind(new IPEndPoint(IPAddress.Parse(a.Ip), 0));
@@ -590,22 +728,51 @@ namespace CampusAuth
             return !alreadyAttempted && st.State == "offline" && st.Detail.Contains("送回校园网认证页");
         }
 
-        public static PortalState CollectNetworkState(Func<string> findRedirect, Func<HttpResult> readPortal, Func<bool> readInternet)
+        static T SafeProbe<T>(Func<CancellationToken, T> probe, CancellationToken token, T fallback)
         {
-            var redirect = Task.Run(findRedirect);
-            var portal = Task.Run(readPortal);
-            var internet = Task.Run(readInternet);
-            // Requests are read-only and bounded. A real redirect for this adapter is stronger than a cached portal page.
-            if (redirect.Result != null)
-                return new PortalState { State = "offline", Marker = "0", Detail = "公网请求被送回校园网认证页，尚未放行" };
-            var r = portal.Result;
-            bool publicOk = internet.Result;
-            var result = ClassifyState(r, publicOk);
-            if (publicOk && result.State == "offline")
-                return new PortalState { State = "internet_only", Detail = "这块网卡外网可用，但门户认证与探测结果不一致" };
-            if (!publicOk && !r.Ok)
-                result.Detail = "当前网卡到校园门户和外网均未通过；未尝试登录";
-            return result;
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                return probe(token);
+            }
+            catch (Exception) { return fallback; }
+        }
+
+        public static PortalState CollectNetworkState(
+            Func<CancellationToken, string> findRedirect,
+            Func<CancellationToken, HttpResult> readPortal,
+            Func<CancellationToken, bool> readInternet,
+            int deadlineMs = NetworkProbeDeadlineMs)
+        {
+            using (var cancellation = new CancellationTokenSource())
+            {
+                CancellationToken token = cancellation.Token;
+                var redirect = Task.Factory.StartNew(() => SafeProbe(findRedirect, token, (string)null));
+                var portal = Task.Factory.StartNew(() => SafeProbe(readPortal, token, new HttpResult { Ok = false, Error = "ProbeFailed" }));
+                var internet = Task.Factory.StartNew(() => SafeProbe(readInternet, token, false));
+                Task[] probes = { redirect, portal, internet };
+
+                if (!Task.WaitAll(probes, Math.Max(1, deadlineMs)))
+                {
+                    cancellation.Cancel();
+                    try { Task.WaitAll(probes, 1500); } catch (AggregateException) { }
+                    return new PortalState
+                    {
+                        State = "unknown",
+                        Detail = "网络探测超时，已取消未完成请求；未尝试登录"
+                    };
+                }
+
+                if (redirect.Result != null)
+                    return new PortalState { State = "offline", Marker = "0", Detail = "公网请求被送回校园网认证页，尚未放行" };
+
+                var result = ClassifyState(portal.Result, internet.Result);
+                if (internet.Result && result.State == "offline")
+                    return new PortalState { State = "internet_only", Detail = "这块网卡外网可用，但门户认证与探测结果不一致" };
+                if (!internet.Result && !portal.Result.Ok)
+                    result.Detail = "当前网卡到校园门户和外网均未通过；未尝试登录";
+                return result;
+            }
         }
 
         public static PortalState GetState(Cfg cfg, Adapter a)
@@ -614,9 +781,9 @@ namespace CampusAuth
             if(!SupportsPortal(cfg))
                 return new PortalState { Detail = "不是本工具支持的 NCWU 校园网门户，未发出探测" };
             return CollectNetworkState(
-                ()=>CampusRedirect(host,a),
-                ()=>Http("http://" + host + "/", "GET", null, a.Ip, 3500, false, null),
-                ()=>CheckPublic(a));
+                token => CampusRedirect(host, a, token),
+                token => Http("http://" + host + "/", "GET", null, a.Ip, 3500, false, null, token),
+                token => CheckPublic(a, token));
         }
 
         // 密码：GUI 写 passwordEncC(Base64)，命令行写 passwordEnc(十六进制)，两种都认
