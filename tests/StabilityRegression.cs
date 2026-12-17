@@ -32,6 +32,13 @@ namespace CampusAuth
                 var brokenCopy = broken.Snapshot();
                 if (brokenCopy.CanSave || brokenCopy.Save()) throw new Exception("invalid state was lost in snapshot");
 
+                string shapePath = Path.Combine(dir, "wrong-shape.json");
+                string wrongShape = "{\\\"portal\\\":[]}";
+                File.WriteAllText(shapePath, wrongShape, new UTF8Encoding(false));
+                var malformed = Cfg.Load(shapePath);
+                if (malformed.CanSave || malformed.Save() || File.ReadAllText(shapePath) != wrongShape)
+                    throw new Exception("valid JSON with malformed section shape was accepted");
+
                 var fields = "<input name=\"DDDDD\" type=\"text\"><input name=\"upass\" type=\"PASSWORD\"><input name=\"captcha\" style=\"display:none\">";
                 if (!Portal.AllowsAutomaticTemplate(fields + "<select name=\"ISP_select\"><option value=\"@cmcc\">X</option></select>", "@cmcc") ||
                     Portal.AllowsAutomaticTemplate(fields + "<select name=\"ISP_select\"><option value=\"@unicom\">X</option></select><select name=\"Other\"><option value=\"@cmcc\">Y</option></select>", "@cmcc"))
