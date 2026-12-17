@@ -15,20 +15,110 @@ namespace CampusAuth
         public bool CanSave = true;
         public string LoadError = "";
 
+        const int MaxConfigBytes = 256 * 1024;
+        internal const int MaxConfigBytesForTest = MaxConfigBytes;
+
         static JavaScriptSerializer Ser()
         {
             var s = new JavaScriptSerializer();
-            s.MaxJsonLength = 4 * 1024 * 1024;
+            s.MaxJsonLength = MaxConfigBytes;
+            s.RecursionLimit = 32;
             return s;
+        }
+
+        static Dictionary<string, object> Section(Dictionary<string, object> root, string name)
+        {
+            object value;
+            if (!root.TryGetValue(name, out value)) return null;
+            var section = value as Dictionary<string, object>;
+            if (section == null) throw new InvalidDataException("Invalid configuration section: " + name);
+            return section;
+        }
+
+        static void ValidateString(Dictionary<string, object> section, string name)
+        {
+            object value;
+            if (section != null && section.TryGetValue(name, out value) && !(value is string))
+                throw new InvalidDataException("Invalid string field: " + name);
+        }
+
+        static void ValidateBoolean(Dictionary<string, object> section, string name)
+        {
+            object value;
+            if (section != null && section.TryGetValue(name, out value) && !(value is bool))
+                throw new InvalidDataException("Invalid boolean field: " + name);
+        }
+
+        static void ValidateInteger(Dictionary<string, object> section, string name, long min, long max)
+        {
+            object value;
+            if (section == null || !section.TryGetValue(name, out value)) return;
+            if (!(value is int) && !(value is long) && !(value is short) && !(value is byte))
+                throw new InvalidDataException("Invalid integer field: " + name);
+            long number = Convert.ToInt64(value, CultureInfo.InvariantCulture);
+            if (number < min || number > max)
+                throw new InvalidDataException("Out-of-range field: " + name);
         }
 
         static void ValidateRoot(Dictionary<string, object> root)
         {
-            foreach (string section in new[] { "portal", "watch", "auto", "schedule", "wireless", "hotspot" })
+            if (root == null) throw new InvalidDataException("Configuration root must be an object.");
+            foreach (string name in new[] { "account", "carrier", "interface", "passwordEncC", "passwordEnc", "password" })
+                ValidateString(root, name);
+
+            var portal = Section(root, "portal");
+            ValidateString(portal, "host");
+            ValidateString(portal, "acIp");
+            ValidateString(portal, "acName");
+            ValidateInteger(portal, "port", 1, 65535);
+            ValidateBoolean(portal, "allowInsecureHttp");
+
+            var watch = Section(root, "watch");
+            ValidateInteger(watch, "intervalSec", 30, 86400);
+
+            var auto = Section(root, "auto");
+            ValidateBoolean(auto, "enabled");
+            ValidateBoolean(auto, "startWithWindows");
+            ValidateBoolean(auto, "manualHold");
+
+            var schedule = Section(root, "schedule");
+            ValidateBoolean(schedule, "enabled");
+            object times;
+            if (schedule != null && schedule.TryGetValue("times", out times))
             {
-                object value;
-                if (root.TryGetValue(section, out value) && !(value is Dictionary<string, object>))
-                    throw new InvalidDataException("Invalid configuration section: " + section);
+                var list = times as System.Collections.IList;
+                if (list == null) throw new InvalidDataException("schedule.times must be an array.");
+                foreach (object item in list)
+                    if (!(item is string) || !Regex.IsMatch((string)item, @"^([01]\d|2[0-3]):[0-5]\d$"))
+                        throw new InvalidDataException("Invalid schedule time.");
+            }
+
+            var wireless = Section(root, "wireless");
+            ValidateString(wireless, "ssid");
+            ValidateString(wireless, "acIp");
+
+            var hotspot = Section(root, "hotspot");
+            ValidateBoolean(hotspot, "auto");
+        }
+
+        static string ReadBoundedConfig(string path)
+        {
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                if (stream.Length > MaxConfigBytes)
+                    throw new InvalidDataException("ConfigurationTooLarge");
+                using (var buffer = new MemoryStream())
+                {
+                    var chunk = new byte[8192];
+                    int total = 0, count;
+                    while ((count = stream.Read(chunk, 0, Math.Min(chunk.Length, MaxConfigBytes + 1 - total))) > 0)
+                    {
+                        total += count;
+                        if (total > MaxConfigBytes) throw new InvalidDataException("ConfigurationTooLarge");
+                        buffer.Write(chunk, 0, count);
+                    }
+                    return new UTF8Encoding(false, true).GetString(buffer.ToArray());
+                }
             }
         }
 
@@ -40,9 +130,8 @@ namespace CampusAuth
             {
                 try
                 {
-                    string txt = File.ReadAllText(path, Encoding.UTF8);
+                    string txt = ReadBoundedConfig(path);
                     var d = Ser().Deserialize<Dictionary<string, object>>(txt);
-                    if (d == null) throw new InvalidDataException("Configuration root must be a JSON object.");
                     ValidateRoot(d);
                     c.Root = d;
                 }
@@ -110,6 +199,20 @@ namespace CampusAuth
             Set(dotted, values.ToArray());
         }
 
+        public void Remove(string dotted)
+        {
+            string[] parts = dotted.Split('.');
+            Dictionary<string, object> cur = Root;
+            for (int i = 0; i < parts.Length - 1; i++)
+            {
+                object next;
+                if (!cur.TryGetValue(parts[i], out next)) return;
+                cur = next as Dictionary<string, object>;
+                if (cur == null) return;
+            }
+            cur.Remove(parts[parts.Length - 1]);
+        }
+
         public void Set(string dotted, object value)
         {
             string[] parts = dotted.Split('.');
@@ -140,6 +243,7 @@ namespace CampusAuth
             string temp = null;
             try
             {
+                ValidateRoot(Root);
                 string destination = Path.GetFullPath(FilePath);
                 string dir = Path.GetDirectoryName(destination);
                 Directory.CreateDirectory(dir);
