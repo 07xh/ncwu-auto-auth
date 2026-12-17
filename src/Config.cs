@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace CampusAuth
@@ -117,7 +118,8 @@ namespace CampusAuth
                         if (total > MaxConfigBytes) throw new InvalidDataException("ConfigurationTooLarge");
                         buffer.Write(chunk, 0, count);
                     }
-                    return new UTF8Encoding(false, true).GetString(buffer.ToArray());
+                    string text = new UTF8Encoding(false, true).GetString(buffer.ToArray());
+                    return text.Length > 0 && text[0] == '\uFEFF' ? text.Substring(1) : text;
                 }
             }
         }
