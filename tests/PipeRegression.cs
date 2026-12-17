@@ -21,6 +21,10 @@ namespace CampusAuth
                 if (bounded.Exit != -2 || bounded.StdOut.Length > Portal.MaxChildOutputChars || bounded.StdErr.Length > Portal.MaxChildOutputChars)
                     throw new Exception("child output was not capped and terminated");
 
+                File.WriteAllText(file, "Start-Sleep -Seconds 5");
+                var timeout = Portal.RunChild(powershell, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + file + "\"", 250);
+                if (timeout.Exit != -1) throw new Exception("child process timeout was not enforced");
+
                 Console.WriteLine("PASS independent pipes, normal output and 64 Ki-character per-stream cap");
                 return 0;
             }
