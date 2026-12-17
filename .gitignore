@@ -1,26 +1,21 @@
-*
-!/.gitignore
-!/README.md
-!/config.example.json
-!/scripts/
-!/scripts/build.ps1
-!/src/
-!/tests/
-!/tests/AdapterRegression.cs
-!/tests/PortalRegression.cs
-!/tests/AutoRegression.cs
-!/tests/TimerRegression.cs
-!/hotspot.ps1
-!/tests/WirelessRegression.cs
-!/src/Config.cs
-!/src/PortalClient.cs
-!/src/MainForm.cs
-!/src/Program.cs
-!/tests/StabilityRegression.cs
-!/tests/EdgeRegression.cs
-!/tests/PipeRegression.cs
-!/.github/
-!/.github/workflows/
-!/.github/workflows/ci.yml
-!/tests/NetworkStateRegression.cs
-!/tests/FollowupRegression.cs
+# Local user configuration and secrets
+/config.json
+
+# Logs and temporary files
+/*.log
+/*.log.*
+/*.tmp
+/.ncwu-*.tmp
+
+# Build output
+/CampusAuth.exe
+/.build/
+/bin/
+/obj/
+/.vs/
+
+# Editor and OS metadata
+*.user
+*.suo
+.DS_Store
+Thumbs.db

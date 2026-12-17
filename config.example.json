@@ -3,6 +3,7 @@
     "host": "10.1.1.10",
     "port": 80,
     "acIp": "",
+    "allowInsecureHttp": false,
     "acName": ""
   },
   "account": "",
