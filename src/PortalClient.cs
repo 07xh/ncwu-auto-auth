@@ -104,7 +104,7 @@ namespace CampusAuth
                     if (keep < count) outputLimit.TrySetResult(true);
                 }
                 return captured.ToString();
-            });
+            }, CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
         }
 
         static void KillChild(System.Diagnostics.Process process)
@@ -124,7 +124,7 @@ namespace CampusAuth
                 var outputLimit = new TaskCompletionSource<bool>();
                 var output = ReadChildStream(p.StandardOutput, outputLimit);
                 var error = ReadChildStream(p.StandardError, outputLimit);
-                var exited = Task.Factory.StartNew(delegate { p.WaitForExit(); });
+                var exited = Task.Factory.StartNew(delegate { p.WaitForExit(); }, CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
                 int winner = Task.WaitAny(new Task[] { exited, outputLimit.Task }, Math.Max(1, timeoutMs));
                 bool timedOut = winner < 0;
 
@@ -439,8 +439,8 @@ namespace CampusAuth
             {
                 deadline.CancelAfter(5000);
                 CancellationToken token = deadline.Token;
-                var primary = Task.Factory.StartNew(() => ProbeHttps(a, "223.5.5.5", "dns.alidns.com", token));
-                var secondary = Task.Factory.StartNew(() => ProbeHttps(a, "1.12.12.12", "doh.pub", token));
+                var primary = Task.Factory.StartNew(() => ProbeHttps(a, "223.5.5.5", "dns.alidns.com", token), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+                var secondary = Task.Factory.StartNew(() => ProbeHttps(a, "1.12.12.12", "doh.pub", token), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
                 Task<bool>[] probes = { primary, secondary };
                 try
                 {
@@ -769,9 +769,9 @@ namespace CampusAuth
             using (var cancellation = new CancellationTokenSource())
             {
                 CancellationToken token = cancellation.Token;
-                var redirect = Task.Factory.StartNew(() => SafeProbe(findRedirect, token, (string)null));
-                var portal = Task.Factory.StartNew(() => SafeProbe(readPortal, token, new HttpResult { Ok = false, Error = "ProbeFailed" }));
-                var internet = Task.Factory.StartNew(() => SafeProbe(readInternet, token, false));
+                var redirect = Task.Factory.StartNew(() => SafeProbe(findRedirect, token, (string)null), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+                var portal = Task.Factory.StartNew(() => SafeProbe(readPortal, token, new HttpResult { Ok = false, Error = "ProbeFailed" }), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
+                var internet = Task.Factory.StartNew(() => SafeProbe(readInternet, token, false), CancellationToken.None, TaskCreationOptions.None, TaskScheduler.Default);
                 Task[] probes = { redirect, portal, internet };
 
                 if (!Task.WaitAll(probes, Math.Max(1, deadlineMs)))
