@@ -40,7 +40,6 @@ namespace CampusAuth
         TextBox txtPassword = new TextBox();
         Button btnSave = new Button();
 
-        GroupBox gbSched = new GroupBox();
         CheckBox chkSched = new CheckBox();
         ListBox lstTimes = new ListBox();
         TextBox txtTime = new TextBox();
@@ -54,6 +53,21 @@ namespace CampusAuth
         CheckBox chkInsecureHttp = new CheckBox();
 
         TextBox txtLog = new TextBox();
+
+        Panel pageOverview, pageAutomation, pageSettings;
+        Label lblPageTitle, lblPageSubtitle;
+        Button navOverview, navAutomation, navSettings;
+        Label lblNetworkPolicy;
+
+        static readonly Color AppBackground = Color.FromArgb(244, 247, 251);
+        static readonly Color SidebarBackground = Color.FromArgb(24, 43, 66);
+        static readonly Color SidebarActive = Color.FromArgb(42, 73, 105);
+        static readonly Color Primary = Color.FromArgb(35, 104, 190);
+        static readonly Color PrimaryHover = Color.FromArgb(27, 88, 165);
+        static readonly Color TextPrimary = Color.FromArgb(30, 45, 62);
+        static readonly Color TextMuted = Color.FromArgb(101, 117, 138);
+        static readonly Color BorderColor = Color.FromArgb(222, 230, 239);
+        static readonly Color SurfaceSoft = Color.FromArgb(248, 250, 253);
 
         readonly NotifyIcon tray = new NotifyIcon();
 
@@ -91,13 +105,6 @@ namespace CampusAuth
 
         public MainForm()
         {
-            Text = "NCWU 校园网自动认证";
-            ClientSize = new Size(620, 720);
-            StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-            try { Font = new Font("Microsoft YaHei UI", 9F); } catch { }
-
             logPath = Path.Combine(Application.StartupPath, "campus-auth.log");
             cfg = Cfg.Load(Path.Combine(Application.StartupPath, "config.json"));
 
@@ -122,176 +129,200 @@ namespace CampusAuth
 
         void BuildUi()
         {
-            int y = 12;
+            SuspendLayout();
+            Text = "NCWU 校园网络";
+            ClientSize = new Size(1160, 790);
+            MinimumSize = new Size(980, 700);
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MaximizeBox = true;
+            BackColor = AppBackground;
+            AutoScaleMode = AutoScaleMode.Font;
+            try { Font = new Font("Microsoft YaHei UI", 9F); } catch { }
 
-            var l1 = new Label();
-            l1.Text = "网卡"; l1.Location = new Point(14, y + 3); l1.AutoSize = true;
-            Controls.Add(l1);
+            var shell = new Panel { Dock = DockStyle.Fill, BackColor = AppBackground };
+            Controls.Add(shell);
 
-            cmbAdapter.Location = new Point(56, y);
-            cmbAdapter.Width = 400;
+            var workArea = new Panel { Dock = DockStyle.Fill, BackColor = AppBackground };
+            shell.Controls.Add(workArea);
+
+            var sidebar = new Panel { Dock = DockStyle.Left, Width = 212, BackColor = SidebarBackground };
+            shell.Controls.Add(sidebar);
+
+            var brand = new Panel { Dock = DockStyle.Top, Height = 116, BackColor = SidebarBackground };
+            sidebar.Controls.Add(brand);
+            var brandMark = new Label
+            {
+                Text = "NC",
+                Location = new Point(20, 22),
+                Size = new Size(42, 42),
+                TextAlign = ContentAlignment.MiddleCenter,
+                BackColor = Color.FromArgb(48, 128, 173),
+                ForeColor = Color.White,
+                Font = new Font(Font.FontFamily, 13F, FontStyle.Bold)
+            };
+            brand.Controls.Add(brandMark);
+            brand.Controls.Add(new Label
+            {
+                Text = "校园网络",
+                Location = new Point(72, 21),
+                Size = new Size(124, 25),
+                ForeColor = Color.White,
+                Font = new Font(Font.FontFamily, 12F, FontStyle.Bold)
+            });
+            brand.Controls.Add(new Label
+            {
+                Text = "NCWU 连接管理",
+                Location = new Point(72, 49),
+                Size = new Size(124, 20),
+                ForeColor = Color.FromArgb(174, 192, 211),
+                Font = new Font(Font.FontFamily, 8.5F)
+            });
+
+            navOverview = CreateNavButton("网络概览", 132);
+            navAutomation = CreateNavButton("自动化", 188);
+            navSettings = CreateNavButton("认证设置", 244);
+            navOverview.Click += delegate { ShowPage(0); };
+            navAutomation.Click += delegate { ShowPage(1); };
+            navSettings.Click += delegate { ShowPage(2); };
+            sidebar.Controls.Add(navOverview);
+            sidebar.Controls.Add(navAutomation);
+            sidebar.Controls.Add(navSettings);
+
+            var sideFooter = new Panel { Dock = DockStyle.Bottom, Height = 66, BackColor = SidebarBackground };
+            sidebar.Controls.Add(sideFooter);
+            sideFooter.Controls.Add(new Label
+            {
+                Text = "仅管理本机校园网络连接",
+                Location = new Point(20, 14),
+                Size = new Size(176, 20),
+                ForeColor = Color.FromArgb(151, 171, 193),
+                Font = new Font(Font.FontFamily, 8F)
+            });
+            sideFooter.Controls.Add(new Label
+            {
+                Text = "个人使用 · 本地配置",
+                Location = new Point(20, 34),
+                Size = new Size(176, 18),
+                ForeColor = Color.FromArgb(122, 146, 171),
+                Font = new Font(Font.FontFamily, 7.5F)
+            });
+
+            var topbar = new Panel { Dock = DockStyle.Top, Height = 94, BackColor = Color.White };
+            workArea.Controls.Add(topbar);
+            lblPageTitle = new Label
+            {
+                Text = "网络概览",
+                Location = new Point(28, 20),
+                Size = new Size(560, 30),
+                ForeColor = TextPrimary,
+                Font = new Font(Font.FontFamily, 17F, FontStyle.Bold)
+            };
+            lblPageSubtitle = new Label
+            {
+                Text = "查看当前网卡、认证状态与运行记录",
+                Location = new Point(30, 54),
+                Size = new Size(650, 20),
+                ForeColor = TextMuted,
+                Font = new Font(Font.FontFamily, 9F)
+            };
+            topbar.Controls.Add(lblPageTitle);
+            topbar.Controls.Add(lblPageSubtitle);
+            var headerTag = new Label
+            {
+                Text = "华北水利水电大学",
+                AutoSize = true,
+                Location = new Point(0, 36),
+                ForeColor = TextMuted,
+                Font = new Font(Font.FontFamily, 8.5F)
+            };
+            topbar.Controls.Add(headerTag);
+            Action alignHeaderTag = delegate
+            {
+                headerTag.Location = new Point(Math.Max(28, topbar.ClientSize.Width - headerTag.Width - 30), 36);
+            };
+            topbar.Resize += delegate { alignHeaderTag(); };
+            alignHeaderTag();
+
+            var pageHost = new Panel { Dock = DockStyle.Fill, BackColor = AppBackground };
+            workArea.Controls.Add(pageHost);
+
+            pageOverview = BuildOverviewPage();
+            pageAutomation = BuildAutomationPage();
+            pageSettings = BuildSettingsPage();
+            pageOverview.Dock = DockStyle.Fill;
+            pageAutomation.Dock = DockStyle.Fill;
+            pageSettings.Dock = DockStyle.Fill;
+            pageHost.Controls.Add(pageOverview);
+            pageHost.Controls.Add(pageAutomation);
+            pageHost.Controls.Add(pageSettings);
+            ShowPage(0);
+
             cmbAdapter.DropDownStyle = ComboBoxStyle.DropDownList;
-            cmbAdapter.SelectedIndexChanged += delegate { if(!rebuildingAdapters && !loading) RefreshStatus(); };
-            Controls.Add(cmbAdapter);
+            cmbAdapter.FlatStyle = FlatStyle.Flat;
+            cmbAdapter.Font = new Font(Font.FontFamily, 9F);
+            cmbAdapter.SelectedIndexChanged += delegate { if (!rebuildingAdapters && !loading) RefreshStatus(); };
 
-            btnRefresh.Text = "刷新";
-            btnRefresh.Location = new Point(466, y - 1);
-            btnRefresh.Width = 66;
+            btnRefresh.Text = "刷新网卡";
+            StyleButton(btnRefresh, false);
             btnRefresh.Click += delegate { RefreshAdapters(); RefreshStatus(); };
-            Controls.Add(btnRefresh);
 
-            y += 38;
+            lblStatus.Text = "正在读取网络状态…";
+            lblStatus.Font = new Font(Font.FontFamily, 17F, FontStyle.Bold);
+            lblStatus.ForeColor = TextMuted;
+            lblStatus.AutoEllipsis = true;
 
-            lblStatus.Text = "…";
-            lblStatus.Location = new Point(14, y);
-            lblStatus.Width = 580;
-            lblStatus.Height = 30;
-            lblStatus.Font = new Font(Font.FontFamily, 15F, FontStyle.Bold);
-            lblStatus.ForeColor = Color.Gray;
-            Controls.Add(lblStatus);
+            lblDetail.Text = "选择要检测的校园网物理网卡";
+            lblDetail.ForeColor = TextMuted;
+            lblDetail.Font = new Font(Font.FontFamily, 8.5F);
+            lblDetail.AutoEllipsis = true;
 
-            y += 32;
-            lblDetail.Text = "";
-            lblDetail.Location = new Point(14, y);
-            lblDetail.Width = 580;
-            lblDetail.Height = 20;
-            lblDetail.ForeColor = Color.DimGray;
-            Controls.Add(lblDetail);
-
-            y += 28;
             btnLogin.Text = "打开认证页";
-            btnLogin.Location = new Point(14, y);
-            btnLogin.Width = 110;
-            btnLogin.Height = 32;
+            StyleButton(btnLogin, false);
             btnLogin.Click += delegate { OpenPortalInBrowser(); };
-            Controls.Add(btnLogin);
 
             btnAuthenticate.Text = "立即认证";
-            btnAuthenticate.Location = new Point(132, y);
-            btnAuthenticate.Width = 90;
-            btnAuthenticate.Height = 32;
-            btnAuthenticate.Click += delegate { ModernAutoTick(SelectedAdapter(),true); };
-            Controls.Add(btnAuthenticate);
-            btnTest.Text = "测试连接";
-            btnTest.Location = new Point(230, y);
-            btnTest.Width = 100;
-            btnTest.Height = 32;
+            StyleButton(btnAuthenticate, true);
+            btnAuthenticate.Click += delegate { ModernAutoTick(SelectedAdapter(), true); };
+
+            btnTest.Text = "检测连接";
+            StyleButton(btnTest, false);
             btnTest.Click += delegate { RefreshStatus(); };
-            Controls.Add(btnTest);
 
-            y += 44;
+            txtLog.Multiline = true;
+            txtLog.ScrollBars = ScrollBars.Vertical;
+            txtLog.ReadOnly = true;
+            txtLog.BorderStyle = BorderStyle.FixedSingle;
+            txtLog.BackColor = SurfaceSoft;
+            txtLog.ForeColor = Color.FromArgb(54, 70, 89);
+            txtLog.Font = new Font("Consolas", 9F);
+            txtLog.WordWrap = false;
 
-            var gb = new GroupBox();
-            gb.Text = "配置";
-            gb.Location = new Point(14, y);
-            gb.Size = new Size(580, 178);
-            Controls.Add(gb);
-
-            AddField(gb, "门户", txtHost, 12, 26, 190);
-            AddField(gb, "AC", txtAc, 300, 26, 190);
-            AddField(gb, "账号", txtAccount, 12, 66, 190);
-            AddField(gb, "后缀", txtCarrier, 300, 66, 190);
-
-            var lp = new Label();
-            lp.Text = "密码"; lp.Location = new Point(12, 106); lp.AutoSize = true;
-            gb.Controls.Add(lp);
-
-            txtPassword.Location = new Point(56, 103);
-            txtPassword.Width = 300;
-            txtPassword.UseSystemPasswordChar = true;
-            gb.Controls.Add(txtPassword);
-
-            btnSave.Text = "保存";
-            btnSave.Location = new Point(378, 101);
-            btnSave.Width = 90;
-            btnSave.Click += delegate { SaveConfigUi(); };
-            gb.Controls.Add(btnSave);
-
-            chkInsecureHttp.Text = "允许 HTTP 明文提交密码（存在网络窃听风险）";
-            chkInsecureHttp.Location = new Point(12, 132);
-            chkInsecureHttp.AutoSize = true;
-            gb.Controls.Add(chkInsecureHttp);
-
-            y += 188;
-
-            // ---- 定时连接 ----
-            gbSched.Text = "定时连接（到点执行，每天一次）";
-            gbSched.Location = new Point(14, y);
-            gbSched.Size = new Size(580, 140);
-            Controls.Add(gbSched);
-
-            chkSched.Text = "启用定时连接";
-            chkSched.Location = new Point(12, 20);
-            chkSched.AutoSize = true;
-            chkSched.CheckedChanged += delegate { if (!loading) ApplySchedule(true); };
-            gbSched.Controls.Add(chkSched);
-
-            lstTimes.Location = new Point(12, 46);
-            lstTimes.Size = new Size(300, 64);
-            gbSched.Controls.Add(lstTimes);
-
-            txtTime.Location = new Point(330, 46);
-            txtTime.Width = 70;
-            txtTime.Text = "07:00";
-            gbSched.Controls.Add(txtTime);
-
-            btnAddTime.Text = "添加";
-            btnAddTime.Location = new Point(408, 45);
-            btnAddTime.Width = 72;
-            btnAddTime.Click += delegate { AddTime(); };
-            gbSched.Controls.Add(btnAddTime);
-
-            btnDelTime.Text = "删除";
-            btnDelTime.Location = new Point(486, 45);
-            btnDelTime.Width = 72;
-            btnDelTime.Click += delegate { DelTime(); };
-            gbSched.Controls.Add(btnDelTime);
-
-
-
-            var lHint = new Label();
-            lHint.Text = "格式 HH:mm，例如 07:00 或 23:30；到点只执行一次";
-            lHint.Location = new Point(12, 116);
-            lHint.AutoSize = true;
-            lHint.ForeColor = Color.DimGray;
-            gbSched.Controls.Add(lHint);
-
-            y += 148;
-
-            chkAuto.Text = "自动保活";
-            chkAuto.Location = new Point(14, y);
-            chkAuto.AutoSize = true;
+            chkAuto.Text = "启用自动保活";
+            StyleCheckBox(chkAuto);
             chkAuto.CheckedChanged += delegate
             {
                 if (loading) return;
                 cfg.Set("auto.enabled", chkAuto.Checked);
-                if (chkAuto.Checked) { cfg.Set("auto.manualHold", false); modernOutages.Clear(); if(cfg.Get("interface","auto")=="auto") Log("有线网需选择并保存网卡；无线需匹配校园 SSID。"); }
+                if (chkAuto.Checked) { cfg.Set("auto.manualHold", false); modernOutages.Clear(); if (cfg.Get("interface", "auto") == "auto") Log("有线网需选择并保存网卡；无线需匹配校园 SSID。"); }
                 SaveSettings();
                 ApplyAutoMode(false);
             };
-            Controls.Add(chkAuto);
 
-            numInterval.Location = new Point(96, y - 2);
-            numInterval.Width = 60;
             numInterval.Minimum = 1;
             numInterval.Maximum = 1440;
             numInterval.Value = 5;
+            numInterval.Width = 82;
+            numInterval.Font = new Font(Font.FontFamily, 9F);
+            numInterval.BorderStyle = BorderStyle.FixedSingle;
             numInterval.ValueChanged += delegate { if (!loading) { cfg.Set("watch.intervalSec", (int)numInterval.Value * 60); SaveSettings(); ApplyAutoMode(false); } };
-            Controls.Add(numInterval);
 
-            var lmin = new Label();
-            lmin.Text = "分钟检查一次"; lmin.Location = new Point(162, y + 2); lmin.AutoSize = true;
-            Controls.Add(lmin);
-
-            chkStartup.Text = "开机自启";
-            chkStartup.Location = new Point(330, y);
-            chkStartup.AutoSize = true;
+            chkStartup.Text = "随 Windows 启动";
+            StyleCheckBox(chkStartup);
             chkStartup.CheckedChanged += delegate { if (!loading) ApplyStartup(chkStartup.Checked); };
-            Controls.Add(chkStartup);
 
-            chkHotspot.Text = "自动开启热点";
-            chkHotspot.Location = new Point(430, y);
-            chkHotspot.AutoSize = true;
+            chkHotspot.Text = "认证成功后自动开启移动热点";
+            StyleCheckBox(chkHotspot);
             chkHotspot.CheckedChanged += delegate
             {
                 if (loading) return;
@@ -299,31 +330,404 @@ namespace CampusAuth
                 SaveSettings();
                 if (chkHotspot.Checked) EnsureHotspot();
             };
-            Controls.Add(chkHotspot);
 
-            y += 32;
+            chkSched.Text = "启用定时连接";
+            StyleCheckBox(chkSched);
+            chkSched.CheckedChanged += delegate { if (!loading) ApplySchedule(true); };
 
-            txtLog.Location = new Point(14, y);
-            txtLog.Size = new Size(580, 720 - y - 16);
-            txtLog.Multiline = true;
-            txtLog.ScrollBars = ScrollBars.Vertical;
-            txtLog.ReadOnly = true;
-            txtLog.BackColor = Color.White;
-            txtLog.Font = new Font("Consolas", 9F);
-            Controls.Add(txtLog);
+            lstTimes.BorderStyle = BorderStyle.FixedSingle;
+            lstTimes.BackColor = SurfaceSoft;
+            lstTimes.ForeColor = TextPrimary;
+            lstTimes.Font = new Font(Font.FontFamily, 9F);
+            lstTimes.IntegralHeight = false;
+
+            txtTime.Text = "07:00";
+            txtTime.BorderStyle = BorderStyle.FixedSingle;
+            txtTime.Font = new Font(Font.FontFamily, 9F);
+
+            btnAddTime.Text = "添加";
+            StyleButton(btnAddTime, false);
+            btnAddTime.Click += delegate { AddTime(); };
+
+            btnDelTime.Text = "删除";
+            StyleButton(btnDelTime, false);
+            btnDelTime.Click += delegate { DelTime(); };
+
+            txtHost.Text = Portal.DefaultHost;
+            txtAc.Text = "";
+            txtAccount.Text = "";
+            txtCarrier.Text = "";
+            txtPassword.UseSystemPasswordChar = true;
+            StyleTextBox(txtHost);
+            StyleTextBox(txtAc);
+            StyleTextBox(txtAccount);
+            StyleTextBox(txtCarrier);
+            StyleTextBox(txtPassword);
+
+            btnSave.Text = "保存设置";
+            StyleButton(btnSave, true);
+            btnSave.Click += delegate { SaveConfigUi(); };
+
+            chkInsecureHttp.Text = "我已了解 HTTP 明文传输风险，仍允许自动提交密码";
+            StyleCheckBox(chkInsecureHttp);
+            chkInsecureHttp.ForeColor = Color.FromArgb(145, 75, 24);
 
             tmrAuto.Tick += delegate { AutoTick(); };
             tmrSched.Tick += delegate { ScheduleTick(); };
+            ResumeLayout(true);
         }
 
-        void AddField(Control parent, string label, TextBox box, int x, int yy, int w)
+        Button CreateNavButton(string text, int top)
         {
-            var l = new Label();
-            l.Text = label; l.Location = new Point(x, yy + 3); l.AutoSize = true;
-            parent.Controls.Add(l);
-            box.Location = new Point(x + 46, yy);
-            box.Width = w;
+            var button = new Button
+            {
+                Text = text,
+                Location = new Point(12, top),
+                Size = new Size(188, 46),
+                FlatStyle = FlatStyle.Flat,
+                BackColor = SidebarBackground,
+                ForeColor = Color.FromArgb(207, 219, 232),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(18, 0, 0, 0),
+                Font = new Font(Font.FontFamily, 9.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand,
+                UseVisualStyleBackColor = false
+            };
+            button.FlatAppearance.BorderSize = 0;
+            button.FlatAppearance.MouseOverBackColor = SidebarActive;
+            button.FlatAppearance.MouseDownBackColor = SidebarActive;
+            return button;
+        }
+
+        void StyleButton(Button button, bool primary)
+        {
+            button.FlatStyle = FlatStyle.Flat;
+            button.FlatAppearance.BorderSize = primary ? 0 : 1;
+            button.FlatAppearance.BorderColor = BorderColor;
+            button.FlatAppearance.MouseOverBackColor = primary ? PrimaryHover : Color.FromArgb(239, 244, 249);
+            button.FlatAppearance.MouseDownBackColor = primary ? PrimaryHover : Color.FromArgb(231, 238, 246);
+            button.BackColor = primary ? Primary : Color.White;
+            button.ForeColor = primary ? Color.White : TextPrimary;
+            button.Font = new Font(Font.FontFamily, 9F, FontStyle.Bold);
+            button.Cursor = Cursors.Hand;
+            button.UseVisualStyleBackColor = false;
+        }
+
+        void StyleCheckBox(CheckBox checkBox)
+        {
+            checkBox.AutoSize = true;
+            checkBox.ForeColor = TextPrimary;
+            checkBox.Font = new Font(Font.FontFamily, 9F);
+            checkBox.Cursor = Cursors.Hand;
+        }
+
+        void StyleTextBox(TextBox box)
+        {
+            box.BorderStyle = BorderStyle.FixedSingle;
+            box.BackColor = Color.White;
+            box.ForeColor = TextPrimary;
+            box.Font = new Font(Font.FontFamily, 9F);
+        }
+
+        Panel CreatePage()
+        {
+            return new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = AppBackground, Padding = new Padding(18) };
+        }
+
+        TableLayoutPanel CreatePageGrid(Panel page, int[] rowHeights)
+        {
+            int totalHeight = 0;
+            foreach (int height in rowHeights) totalHeight += height;
+            var grid = new TableLayoutPanel
+            {
+                Location = new Point(18, 18),
+                Size = new Size(Math.Max(200, page.ClientSize.Width - 36), totalHeight),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
+                ColumnCount = 2,
+                RowCount = rowHeights.Length,
+                BackColor = AppBackground,
+                Margin = new Padding(0),
+                Padding = new Padding(0)
+            };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60F));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40F));
+            for (int i = 0; i < rowHeights.Length; i++)
+            {
+                grid.RowStyles.Add(new RowStyle(SizeType.Absolute, rowHeights[i]));
+            }
+            page.Controls.Add(grid);
+            page.Resize += delegate { grid.Width = Math.Max(200, page.ClientSize.Width - 36); };
+            return grid;
+        }
+
+        Panel CreateCard(TableLayoutPanel grid, int column, int row, int columnSpan,
+                         string title, string description, out Panel body)
+        {
+            var card = new Panel
+            {
+                BackColor = Color.White,
+                Margin = new Padding(8),
+                Dock = DockStyle.Fill
+            };
+            card.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (var pen = new Pen(BorderColor))
+                    e.Graphics.DrawRectangle(pen, 0, 0, Math.Max(0, card.Width - 1), Math.Max(0, card.Height - 1));
+            };
+            var heading = new Label
+            {
+                Text = title,
+                Location = new Point(18, 14),
+                Size = new Size(520, 24),
+                ForeColor = TextPrimary,
+                Font = new Font(Font.FontFamily, 10.5F, FontStyle.Bold),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left
+            };
+            var hint = new Label
+            {
+                Text = description,
+                Location = new Point(18, 38),
+                Size = new Size(520, 18),
+                ForeColor = TextMuted,
+                Font = new Font(Font.FontFamily, 8F),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left,
+                AutoEllipsis = true
+            };
+            var cardBody = new Panel
+            {
+                Location = new Point(18, 66),
+                Size = new Size(0, 0),
+                BackColor = Color.White
+            };
+            body = cardBody;
+            card.Controls.Add(heading);
+            card.Controls.Add(hint);
+            card.Controls.Add(cardBody);
+            card.Resize += delegate
+            {
+                int innerWidth = Math.Max(80, card.ClientSize.Width - 36);
+                heading.Width = innerWidth;
+                hint.Width = innerWidth;
+                cardBody.Location = new Point(18, 66);
+                cardBody.Size = new Size(innerWidth, Math.Max(0, card.ClientSize.Height - 82));
+            };
+            grid.Controls.Add(card, column, row);
+            if (columnSpan > 1) grid.SetColumnSpan(card, columnSpan);
+            return card;
+        }
+
+        Label MakeLabel(string text, int x, int y, int width, int height, bool strong = false)
+        {
+            return new Label
+            {
+                Text = text,
+                Location = new Point(x, y),
+                Size = new Size(width, height),
+                ForeColor = strong ? TextPrimary : TextMuted,
+                Font = new Font(Font.FontFamily, strong ? 9.5F : 8.5F, strong ? FontStyle.Bold : FontStyle.Regular),
+                AutoEllipsis = true
+            };
+        }
+
+        Label AddField(Panel parent, string label, TextBox box, int x, int y, int width)
+        {
+            var caption = MakeLabel(label, x, y + 5, 68, 24);
+            parent.Controls.Add(caption);
             parent.Controls.Add(box);
+            LayoutField(caption, box, x, y, width);
+            return caption;
+        }
+
+        void LayoutField(Label caption, TextBox box, int x, int y, int width)
+        {
+            caption.Location = new Point(x, y + 5);
+            caption.Size = new Size(68, 24);
+            box.Location = new Point(x + 72, y);
+            box.Size = new Size(Math.Max(90, width - 72), 28);
+            box.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+        }
+
+        Panel BuildOverviewPage()
+        {
+            var page = CreatePage();
+            var grid = CreatePageGrid(page, new[] { 286, 320 });
+
+            Panel networkBody;
+            CreateCard(grid, 0, 0, 1, "当前连接", "选择用于校园网认证和状态检测的网络适配器", out networkBody);
+            lblStatus.Location = new Point(0, 0);
+            lblStatus.Size = new Size(360, 30);
+            lblDetail.Location = new Point(0, 34);
+            lblDetail.Size = new Size(360, 38);
+            networkBody.Controls.Add(lblStatus);
+            networkBody.Controls.Add(lblDetail);
+            networkBody.Controls.Add(MakeLabel("网络适配器", 0, 80, 100, 22, true));
+            cmbAdapter.Location = new Point(0, 105);
+            cmbAdapter.Size = new Size(340, 30);
+            cmbAdapter.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            btnRefresh.Location = new Point(348, 104);
+            btnRefresh.Size = new Size(88, 30);
+            btnRefresh.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            networkBody.Controls.Add(cmbAdapter);
+            networkBody.Controls.Add(btnRefresh);
+            networkBody.Resize += delegate
+            {
+                int width = Math.Max(220, networkBody.ClientSize.Width);
+                lblStatus.Width = width;
+                lblDetail.Width = width;
+                cmbAdapter.Width = Math.Max(150, width - 96);
+                btnRefresh.Location = new Point(width - 88, 104);
+            };
+            btnAuthenticate.Location = new Point(0, 151);
+            btnAuthenticate.Size = new Size(104, 34);
+            btnLogin.Location = new Point(112, 151);
+            btnLogin.Size = new Size(112, 34);
+            btnTest.Location = new Point(232, 151);
+            btnTest.Size = new Size(104, 34);
+            networkBody.Controls.Add(btnAuthenticate);
+            networkBody.Controls.Add(btnLogin);
+            networkBody.Controls.Add(btnTest);
+
+            Panel policyBody;
+            CreateCard(grid, 1, 0, 1, "连接策略", "状态判定与认证边界", out policyBody);
+            lblNetworkPolicy = new Label
+            {
+                Text = "• 只检测当前选中的网卡\n\n• 认证状态以门户与公网双重结果为准\n\n• 额外验证会转交浏览器处理\n\n• 未确认认证成功，不会启动热点",
+                Location = new Point(0, 0),
+                Size = new Size(260, 170),
+                ForeColor = TextMuted,
+                Font = new Font(Font.FontFamily, 9F)
+            };
+            policyBody.Controls.Add(lblNetworkPolicy);
+            policyBody.Resize += delegate { lblNetworkPolicy.Size = new Size(Math.Max(100, policyBody.ClientSize.Width), Math.Max(120, policyBody.ClientSize.Height)); };
+
+            Panel logBody;
+            CreateCard(grid, 0, 1, 2, "运行记录", "最近的连接检测、认证和自动化操作", out logBody);
+            txtLog.Location = new Point(0, 0);
+            txtLog.Size = new Size(0, 0);
+            txtLog.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            logBody.Controls.Add(txtLog);
+
+            return page;
+        }
+
+        Panel BuildAutomationPage()
+        {
+            var page = CreatePage();
+            var grid = CreatePageGrid(page, new[] { 340, 166 });
+
+            Panel autoBody;
+            CreateCard(grid, 0, 0, 1, "自动保活", "按设定间隔检查连接状态", out autoBody);
+            chkAuto.Location = new Point(0, 0);
+            autoBody.Controls.Add(chkAuto);
+            autoBody.Controls.Add(MakeLabel("检查间隔", 0, 43, 80, 24, true));
+            numInterval.Location = new Point(88, 40);
+            autoBody.Controls.Add(numInterval);
+            autoBody.Controls.Add(MakeLabel("分钟检查一次", 180, 44, 120, 22));
+            chkStartup.Location = new Point(0, 94);
+            autoBody.Controls.Add(chkStartup);
+            chkHotspot.Location = new Point(0, 140);
+            autoBody.Controls.Add(chkHotspot);
+            autoBody.Controls.Add(MakeLabel("热点启动前会重新核验所选网卡的认证与外网状态。", 0, 190, 360, 38));
+
+            Panel scheduleBody;
+            CreateCard(grid, 1, 0, 1, "定时连接", "每天在指定时间触发一次连接检测", out scheduleBody);
+            chkSched.Location = new Point(0, 0);
+            scheduleBody.Controls.Add(chkSched);
+            lstTimes.Location = new Point(0, 34);
+            lstTimes.Size = new Size(150, 130);
+            lstTimes.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            scheduleBody.Controls.Add(lstTimes);
+            txtTime.Location = new Point(164, 36);
+            txtTime.Size = new Size(72, 28);
+            scheduleBody.Controls.Add(txtTime);
+            btnAddTime.Location = new Point(164, 76);
+            btnAddTime.Size = new Size(72, 30);
+            scheduleBody.Controls.Add(btnAddTime);
+            btnDelTime.Location = new Point(164, 114);
+            btnDelTime.Size = new Size(72, 30);
+            scheduleBody.Controls.Add(btnDelTime);
+            scheduleBody.Controls.Add(MakeLabel("格式：HH:mm", 164, 151, 100, 20));
+
+            Panel noteBody;
+            CreateCard(grid, 0, 1, 2, "运行说明", "自动化功能仅在本机运行，不会更改系统代理、DNS 或路由", out noteBody);
+            noteBody.Controls.Add(new Label
+            {
+                Text = "自动保活、定时连接和开机自启可以分别控制。若检测到验证码、未知表单或额外授权步骤，程序不会自动提交，需在浏览器中完成。",
+                Location = new Point(0, 0),
+                Size = new Size(720, 54),
+                ForeColor = TextMuted,
+                Font = new Font(Font.FontFamily, 9F)
+            });
+            return page;
+        }
+
+        Panel BuildSettingsPage()
+        {
+            var page = CreatePage();
+            var grid = CreatePageGrid(page, new[] { 238, 180 });
+
+            Panel configBody;
+            CreateCard(grid, 0, 0, 2, "认证参数", "保存本机使用的门户、账号与网卡信息", out configBody);
+            Label hostLabel = AddField(configBody, "门户地址", txtHost, 0, 0, 400);
+            Label acLabel = AddField(configBody, "AC 地址", txtAc, 420, 0, 400);
+            Label accountLabel = AddField(configBody, "账号", txtAccount, 0, 42, 400);
+            Label carrierLabel = AddField(configBody, "运营商后缀", txtCarrier, 420, 42, 400);
+            Label passwordLabel = AddField(configBody, "密码", txtPassword, 0, 84, 400);
+            btnSave.Size = new Size(116, 30);
+            btnSave.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            configBody.Controls.Add(btnSave);
+            Action layoutSettings = delegate
+            {
+                int gap = 18;
+                int columnWidth = Math.Max(280, (configBody.ClientSize.Width - gap) / 2);
+                int secondColumn = columnWidth + gap;
+                LayoutField(hostLabel, txtHost, 0, 0, columnWidth);
+                LayoutField(acLabel, txtAc, secondColumn, 0, columnWidth);
+                LayoutField(accountLabel, txtAccount, 0, 42, columnWidth);
+                LayoutField(carrierLabel, txtCarrier, secondColumn, 42, columnWidth);
+                LayoutField(passwordLabel, txtPassword, 0, 84, columnWidth);
+                btnSave.Location = new Point(Math.Max(0, configBody.ClientSize.Width - 116), 83);
+            };
+            configBody.Resize += delegate { layoutSettings(); };
+            layoutSettings();
+
+            Panel securityBody;
+            CreateCard(grid, 0, 1, 2, "传输安全", "HTTP 是旧版门户当前适配的传输方式，不提供链路加密", out securityBody);
+            chkInsecureHttp.Location = new Point(0, 0);
+            securityBody.Controls.Add(chkInsecureHttp);
+            var riskHint = new Label
+            {
+                Text = "默认关闭。开启后，密码可能暴露给同一网络中的观察者或门户日志。仅在确认网络可信且接受风险时启用；此选项不会加密连接。",
+                Location = new Point(0, 34),
+                Size = new Size(760, 48),
+                ForeColor = Color.FromArgb(145, 75, 24),
+                Font = new Font(Font.FontFamily, 8.5F)
+            };
+            securityBody.Controls.Add(riskHint);
+            securityBody.Resize += delegate { riskHint.Width = Math.Max(100, securityBody.ClientSize.Width); };
+            return page;
+        }
+
+        void ShowPage(int page)
+        {
+            if (pageOverview == null) return;
+            pageOverview.Visible = page == 0;
+            pageAutomation.Visible = page == 1;
+            pageSettings.Visible = page == 2;
+            lblPageTitle.Text = page == 0 ? "网络概览" : page == 1 ? "自动化" : "认证设置";
+            lblPageSubtitle.Text = page == 0 ? "查看当前网卡、认证状态与运行记录" :
+                page == 1 ? "管理自动保活、定时连接和移动热点" :
+                "配置认证参数，并明确控制凭据传输风险";
+            SetNavState(navOverview, page == 0);
+            SetNavState(navAutomation, page == 1);
+            SetNavState(navSettings, page == 2);
+        }
+
+        void SetNavState(Button button, bool active)
+        {
+            button.BackColor = active ? SidebarActive : SidebarBackground;
+            button.ForeColor = active ? Color.White : Color.FromArgb(207, 219, 232);
+            button.FlatAppearance.MouseOverBackColor = SidebarActive;
         }
 
         // ---------- 日志 ----------
@@ -378,6 +782,9 @@ namespace CampusAuth
             btnAuthenticate.Enabled = !b;
             btnRefresh.Enabled = !b;
             btnTest.Enabled = !b;
+            btnAuthenticate.Text = b ? "处理中…" : "立即认证";
+            btnTest.Text = b ? "请稍候" : "检测连接";
+            UseWaitCursor = b;
             if (what != null) Log(what);
         }
 
@@ -721,8 +1128,8 @@ namespace CampusAuth
             Adapter a=SelectedAdapter();
             if(a==null)
             {
-                lblStatus.Text="未找到网卡";
-                lblStatus.ForeColor=Color.Gray;
+                lblStatus.Text = "未找到网卡";
+                lblStatus.ForeColor = TextMuted;
                 lblDetail.Text="请确认已连接校园网";
                 return;
             }
@@ -743,11 +1150,11 @@ namespace CampusAuth
             {
                 case "online":
                     lblStatus.Text = "● 已认证，外网可用";
-                    lblStatus.ForeColor = Color.SeaGreen;
+                    lblStatus.ForeColor = Color.FromArgb(21, 128, 92);
                     break;
                 case "limited":
                     lblStatus.Text = "● 已认证，外网探测未通过";
-                    lblStatus.ForeColor = Color.DarkOrange;
+                    lblStatus.ForeColor = Color.FromArgb(177, 104, 24);
                     break;
                 case "internet_only":
                     lblStatus.Text = "● 外网可用，校园认证未确认";
@@ -755,7 +1162,7 @@ namespace CampusAuth
                     break;
                 case "offline":
                     lblStatus.Text = "● 未认证";
-                    lblStatus.ForeColor = Color.Firebrick;
+                    lblStatus.ForeColor = Color.FromArgb(180, 54, 58);
                     break;
                 default:
                     lblStatus.Text = "● 状态未知";
