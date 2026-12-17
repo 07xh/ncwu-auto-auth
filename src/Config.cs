@@ -22,6 +22,16 @@ namespace CampusAuth
             return s;
         }
 
+        static void ValidateRoot(Dictionary<string, object> root)
+        {
+            foreach (string section in new[] { "portal", "watch", "auto", "schedule", "wireless", "hotspot" })
+            {
+                object value;
+                if (root.TryGetValue(section, out value) && !(value is Dictionary<string, object>))
+                    throw new InvalidDataException("Invalid configuration section: " + section);
+            }
+        }
+
         public static Cfg Load(string path)
         {
             var c = new Cfg();
@@ -33,6 +43,7 @@ namespace CampusAuth
                     string txt = File.ReadAllText(path, Encoding.UTF8);
                     var d = Ser().Deserialize<Dictionary<string, object>>(txt);
                     if (d == null) throw new InvalidDataException("Configuration root must be a JSON object.");
+                    ValidateRoot(d);
                     c.Root = d;
                 }
                 catch (Exception ex)
