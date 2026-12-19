@@ -1,36 +1,147 @@
+<div align="center">
+
 # NCWU 校园网自动认证
 
-在 Windows 上检测并自动认证校园**有线**网和使用同类门户的指定校园 Wi-Fi。个人维护的非官方工具，只用于本人有权使用的校园网账号。它不修改 Windows 路由、DNS、代理或 TUN。
+**面向 Windows 的校园有线网与指定校园 Wi-Fi 轻量级检测、自动保活与移动热点辅助工具**
 
-## 使用
+<p>
+  <a href="https://github.com/07xh/ncwu-auto-auth/actions/workflows/ci.yml">
+    <img src="https://github.com/07xh/ncwu-auto-auth/actions/workflows/ci.yml/badge.svg" alt="Windows regressions" />
+  </a>
+  <img src="https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white" alt="Windows" />
+  <img src="https://img.shields.io/badge/.NET%20Framework-4.x%20(C%23)-512BD4?logo=dotnet&logoColor=white" alt=".NET Framework 4.x" />
+</p>
 
-客户端采用可缩放的三页布局：
+<p>
+  <a href="#项目简介">项目简介</a> ·
+  <a href="#核心功能">核心功能</a> ·
+  <a href="#技术架构与目录结构">技术架构</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#无线网络与移动热点">无线与热点</a> ·
+  <a href="#安全边界与已知限制">安全边界与限制</a>
+</p>
 
-- **网络概览**：选择网卡、查看认证与外网状态、打开认证页、立即认证和查看运行记录。
-- **自动化**：管理自动保活、检查间隔、定时连接、开机自启和移动热点。
-- **认证设置**：编辑门户、AC、账号、运营商后缀和密码；单独确认 HTTP 明文传输风险。
+</div>
 
-1. 在 Windows PowerShell 运行 `powershell -NoProfile -File .\scripts\build.ps1`（使用系统的 .NET Framework 4.x 编译器）。
-2. 将 `config.example.json` 复制为同目录下的 `config.json`。在程序中选择连接校园网的物理网卡，填写本人账号、密码、运营商和门户参数，点击「保存」。控制器地址应取自本人设备正常打开学校认证页时的 `wlanacip` 字段；不要使用其他人的配置。
-3. 先用「测试连接」确认状态。需要自动重连时勾选「自动保活」，保持程序运行（可最小化到托盘；关闭会退出）。也可以点「立即认证」手动执行一次。遇到验证码、条款确认、其他验证或不认识的认证模式时，用「打开认证页」在浏览器完成。默认不开启保活、定时连接或开机自启。
+---
 
-## 源码结构与工作流程
+## 项目简介
 
-- `src/Config.cs` 负责限长读取、配置结构校验、DPAPI 配置和原子保存；`src/PortalClient.cs` 负责网卡、门户和连通性；`src/MainForm.cs` 负责界面、保活与热点；`src/Program.cs` 负责单实例和脱敏异常日志。状态判定只接受 HTTP 200 的门户标记；非 200 响应不能证明认证成功。
-- 自动认证先核对当前学校门户、物理网卡、运营商和实际登录表单，符合严格白名单才提交；未知字段、重复控件、验证码、额外授权、按钮或 textarea 一律转浏览器人工处理。只有明确检测到当前网卡的真实校园重定向才允许尝试认证。一次断线期间失败后不会重复提交。
-- `tests/`：覆盖非 200 状态码、热点门槛、表单白名单、JSONP 重复字段、配置文件上限与类型、网络探测取消、子进程超时与取消等；这些回归使用模拟输入或本机临时进程，不连接校园网。运行 `powershell -NoProfile -File .\scripts\build.ps1 -Test`。
-- 子进程 stdout/stderr 分别限制为 64 Ki 字符，超限、超时或窗口退出时会终止子进程；Windows Job Object 与 `taskkill /T` 用于清理子进程树。网络探测有 10 秒总截止时间，门户重定向探测另有 5 秒总期限；窗口关闭会取消网络请求和热点子进程。门户 HTTP 响应体限制为 1 MiB。
-- `config.json` 最大 256 KiB，并验证已知配置节、字段类型、范围和定时数组；超限、错误编码、错误结构或无效值会禁用自动认证和配置保存，不会用默认配置覆盖原文件。请先备份并修复配置，再重新启动。
-- `config.example.json`：空白模板。真实配置、日志、调试输出、备份和构建产物不进仓库。
+**NCWU 校园网自动认证** 是一个由个人维护的非官方 Windows 桌面工具，用于检测并自动认证校园**有线网**以及使用同类门户的指定校园 Wi-Fi（默认仅匹配 SSID `Ncwu`）。
 
-## 已验证与限制
+工具基于 Windows 系统自带的 .NET Framework 4.x 编译运行，无需额外第三方运行时；仅用于本人有权使用的校园网账号，**不会修改 Windows 路由、DNS、代理或 TUN 网络配置**。
 
-- 旧版本曾在 Windows 校园有线环境完成认证实测；本轮涉及认证门槛、取消机制和热点保护的修改尚未重新连接真实校园网做端到端验收。当前 Windows CI 编译及模拟回归通过，但不等同于真实校园网认证成功。无线端到端认证、其他校区、其他运营商和其他门户版本仍未验证。若改用别的网卡，必须重新测试；不要把模板里的 `auto` 当作有线授权。
-- **注销未纳入首版。** 本地测试没有证明注销可靠；也不能据此断言学校不提供注销。请以学校网页登录界面和网络服务为准。
-- 凭据通过 Windows DPAPI 保存在本机；程序不再读取旧配置中的明文 `password` 字段，重新保存配置时会清除该字段。当前适配器沿用旧版 HTTP GET 查询参数格式；尚未验证门户是否支持 POST 或 HTTPS 替代方案。DPAPI **不保护传输**，密码仍可能被同网段观察者或门户日志获取。界面默认关闭「允许 HTTP 明文提交密码」，必须由用户明确勾选并保存才会尝试自动提交。该开关只是风险确认，不会提供传输加密；在不可信网络应保持关闭并使用浏览器。
-## 无线和 Windows 移动热点
+---
 
-- 先在 Windows 自己连接并确认校园 Wi-Fi，再在本工具选择 WLAN。默认只对 SSID 精确匹配 `Ncwu` 的 WLAN 自动认证，实际门户跳转、网卡 IP、MAC 和控制器仍必须匹配。工具不会连网、切网或向其他 SSID 提交校园账号。无线控制器不同可在本机 `config.json` 中设置 `wireless.acIp`。
-- 勾选「自动开启热点」时，工具只在指定物理网卡的门户认证状态为 `online`（HTTP 200 认证标记 + 该网卡公网探测通过）时尝试共享；`internet_only`、`limited`、`offline`、`unknown` 均拒绝开启。执行开启前会再次核验认证状态。使用 Windows 自带移动热点；已开不重启，Windows 没确认开启就不报成功。不改热点名、密码或关掉已有热点。
-- `hotspot.ps1 -Action status -InterfaceIndex <编号>` 为只读检查，`-Action on` 只用于明确需要开启且允许共享的连接。移动热点取决于 Windows、驱动能力和校园网共享规则。
-- 热点已开启不代表共享源已联网；当指定校园网卡到门户和公网都不通时，本工具只报告状态，不会尝试重复认证。
+## 核心功能
+
+客户端采用可缩放的三页式图形界面，默认不开启自动保活、定时连接或开机自启：
+
+- **网络概览**：选择物理网卡、实时查看门户认证与外网连通状态、一键打开浏览器认证页、手动立即认证以及查看脱敏运行日志。
+- **自动化**：按需管理自动保活、检查间隔（默认 60 秒）、定时连接、开机自启与 Windows 移动热点联动（支持最小化到系统托盘）。
+- **认证设置**：配置门户地址、AC 控制器 IP、账号、运营商后缀与密码；提供独立的「允许 HTTP 明文提交密码」风险确认开关。
+- **严格表单白名单**：自动认证前校验当前学校门户、物理网卡、运营商和实际登录表单结构；遇到验证码、未知字段、重复控件、额外授权或 `textarea` 时自动停止并提示转由浏览器人工完成。
+- **单实例与资源保护**：内建单实例守护、脱敏异常日志、1 MiB 门户响应上限、网络探测总超时取消以及基于 Windows Job Object / `taskkill /T` 的子进程树清理机制。
+
+---
+
+## 技术架构与目录结构
+
+```mermaid
+flowchart TD
+    UI["MainForm.cs\n(三页界面 / 托盘 / 保活定时器)"] --> CFG["Config.cs\n(256 KiB 限长 / 结构校验 / DPAPI / 原子保存)"]
+    UI --> PC["PortalClient.cs\n(网卡检测 / 5s 重定向探测 / 表单白名单 / 10s 连通性探测)"]
+    UI --> HS["hotspot.ps1\n(Windows 移动热点只读状态与受控开启)"]
+    PC -->|"仅 HTTP 200 门户标记 + 匹配白名单"| Portal["校园网认证门户"]
+    PC -->|"验证码 / 未知表单"| Browser["系统默认浏览器人工认证"]
+```
+
+```text
+ncwu-auto-auth/
+├── .github/workflows/
+│   └── ci.yml                  # Windows 环境下编译与模拟回归 CI
+├── scripts/
+│   └── build.ps1               # .NET Framework 4.x 编译与测试入口脚本
+├── src/
+│   ├── Program.cs              # 程序入口、单实例控制与脱敏异常日志
+│   ├── Config.cs               # 配置文件限长校验、DPAPI 凭据加密与原子写入
+│   ├── PortalClient.cs         # 物理网卡识别、门户重定向探测、表单白名单与外网检测
+│   └── MainForm.cs             # WinForms 三页界面、自动保活与移动热点调度
+├── tests/                      # 10 组离线模拟回归测试（不连接真实校园网）
+│   ├── AdapterRegression.cs
+│   ├── AutoRegression.cs
+│   ├── EdgeRegression.cs
+│   ├── FollowupRegression.cs
+│   ├── NetworkStateRegression.cs
+│   ├── PipeRegression.cs
+│   ├── PortalRegression.cs
+│   ├── StabilityRegression.cs
+│   ├── TimerRegression.cs
+│   └── WirelessRegression.cs
+├── hotspot.ps1                 # Windows 自带移动热点查询与开启脚本
+└── config.example.json         # 空白配置模板
+```
+
+---
+
+## 快速开始
+
+### 1. 编译与运行回归测试
+
+在 Windows PowerShell 中执行（使用系统内置 .NET Framework 4.x 编译器）：
+
+```powershell
+# 仅编译客户端
+powershell -NoProfile -File .\scripts\build.ps1
+
+# 编译并运行全部离线模拟回归测试（不连接校园网）
+powershell -NoProfile -File .\scripts\build.ps1 -Test
+```
+
+### 2. 初始化配置
+
+1. 将仓库根目录的 [config.example.json](config.example.json) 复制为程序同目录下的 `config.json`。
+2. 启动客户端，选择连接校园网的**物理网卡**，填写本人账号、密码、运营商和门户参数并点击「保存」。
+   - 控制器地址（`acIp`）请取自本人设备正常打开学校认证页 URL 中的 `wlanacip` 字段，切勿复用他人配置。
+3. 先点击「测试连接」确认当前状态。
+4. 确认无误后可点击「立即认证」手动认证，或按需勾选「自动保活」（可最小化至托盘；关闭窗口会退出程序并取消进行中的网络与子进程操作）。遇到验证码、条款确认或其他未知验证时，请点击「打开认证页」在浏览器中完成。
+
+---
+
+## 无线网络与移动热点
+
+### 校园 Wi-Fi 认证
+
+- 请先在 Windows 系统中自行连接并确认校园 Wi-Fi，再在本工具中选择对应 WLAN 网卡。
+- 默认仅对 SSID **精确匹配 `Ncwu`** 的无线网络执行自动认证，且仍要求实际门户跳转、网卡 IP、MAC 与控制器地址全部匹配；工具不会自动连网、切网或向其他 SSID 提交账号。
+- 若无线控制器地址与有线不同，可在本机 `config.json` 中设置 `wireless.acIp`。
+
+### Windows 移动热点联动
+
+- 勾选「自动开启热点」后，工具仅在指定物理网卡认证状态为 `online`（HTTP 200 认证标记 + 该网卡公网探测通过）时尝试开启共享；`internet_only`、`limited`、`offline`、`unknown` 状态均拒绝开启，执行前会再次核验状态。
+- 调用 Windows 自带移动热点能力：已开启时不重启，未收到系统确认时不报成功，不修改热点名称或密码，也不关闭已有热点。
+- 当指定校园网卡到门户和公网均不通时，即便热点已开启，工具仅报告状态，不会盲目重复认证。
+- 命令行辅助脚本用法：
+  ```powershell
+  # 只读检查热点状态
+  .\hotspot.ps1 -Action status -InterfaceIndex <网卡编号>
+
+  # 仅在明确需要且允许共享时尝试开启
+  .\hotspot.ps1 -Action on -InterfaceIndex <网卡编号>
+  ```
+
+---
+
+## 安全边界与已知限制
+
+### 凭据与传输安全
+
+- **本地加密**：密码通过 Windows DPAPI 保存在本机；程序不再读取旧版配置中的明文 `password` 字段，并在重新保存配置时自动清除该字段。
+- **HTTP 明文传输风险**：当前适配器沿用旧版 HTTP GET 查询参数格式，尚未验证门户是否支持 POST 或 HTTPS。**DPAPI 仅保护本地存储，不保护网络传输**，密码仍可能被同网段观察者或门户日志获取。界面默认关闭「允许 HTTP 明文提交密码」，须用户明确勾选并保存后才会自动提交；在不可信网络中请保持关闭并使用浏览器认证。
+- **配置容错保护**：`config.json` 限制最大 256 KiB，严格校验配置节、字段类型、范围与定时数组；超限、编码错误或结构非法时会禁用自动认证与保存，**绝不用默认配置覆盖原文件**。真实配置、日志、备份与构建产物不入库。
+
+### 运行时边界与已验证范围
+
+- **状态与超时约束**：状态判定仅接受 HTTP 200 门户标记；门户响应体上限 1 MiB；网络探测总超时 10 秒，重定向探测总期限 5 秒；子进程 stdout/stderr 各自限长 64 Ki 字符；单次断线期间认证失败后不重复提交。
+- **实测范围说明**：旧版本曾在 Windows 校园有线环境完成实测；近期关于认证门槛、取消机制和热点保护的改动已通过 Windows CI 编译与 10 组模拟回归测试，但**尚未重新连接真实校园网做端到端验收**。无线端到端认证、其他校区、其他运营商及其他门户版本均未验证；更换网卡后必须重新测试，切勿将模板中的 `auto` 当作有线授权。
+- **注销功能未纳入**：本地测试未证明注销流程可靠，亦不代表学校不提供注销，请以学校官方网页登录界面为准。
