@@ -72,7 +72,8 @@ namespace CampusAuth
 
         string lastHotspotState = "";
         bool hotspotBusy;
-        Adapter pendingHotspot, hotspotStarted;
+        readonly HotspotQueue hotspotQueue = new HotspotQueue();
+        Adapter hotspotStarted;
         bool missingScript;
         long lastStatusAt = -60000;
 
@@ -85,7 +86,7 @@ namespace CampusAuth
         {
             if (!chkHotspot.Checked || a == null || IsDisposed || !IsHandleCreated || lifetime.IsCancellationRequested || !cfg.CanSave || !Portal.SupportsPortal(cfg)) return;
             if (start && RecoveryPolicy.Same(a,hotspotStarted)) return;
-            if (hotspotBusy) { if (start) pendingHotspot=a; return; }
+            if (hotspotBusy) { if (start) hotspotQueue.Enqueue(a); return; }
             if (!start && clock.ElapsedMilliseconds-lastStatusAt<30000) return;
             int version = generation;
             int request = hotspotVersion;
@@ -137,9 +138,8 @@ namespace CampusAuth
             finally
             {
                 hotspotBusy=false;
-                var queued=pendingHotspot;
-                pendingHotspot=null;
-                if (!IsDisposed && queued!=null && RecoveryPolicy.Same(queued,SelectedAdapter()))
+                var queued=hotspotQueue.Take(IsDisposed ? null : SelectedAdapter());
+                if (queued!=null)
                     UpdateHotspot(queued,true);
             }
         }

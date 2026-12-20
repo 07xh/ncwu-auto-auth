@@ -55,6 +55,11 @@ namespace CampusAuth
             Check(RecoveryPolicy.Select(cards,"wifi",true)==1, "explicit selection");
             Check(RecoveryPolicy.Select(new List<Adapter>(),"missing",false)==-1, "boot without network");
             Check(RecoveryPolicy.Select(cards,"missing",true)==-1,"missing explicit adapter");
+            var q = new HotspotQueue();
+            q.Enqueue(a); q.Enqueue(a);
+            Check(q.Take(a)==a && q.Take(a)==null,"merge concurrent hotspot requests");
+            q.Enqueue(a);
+            Check(q.Take(b)==null,"discard stale hotspot request");
             var manager = new ConnectionManager();
             manager.Put(a,new LoginProgress { Retryable=true });
             manager.Observe(new List<Adapter>());
@@ -68,10 +73,12 @@ namespace CampusAuth
                 var cfg=new Cfg { FilePath=path };
                 cfg.Set("passwordEncC","dummy");
                 cfg.Set("passwordEnc","dummy");
+                cfg.Set("watch.intervalSec", 91);
                 SettingsService.Forget(cfg);
                 Check(cfg.Get("passwordEncC","")=="" && cfg.Get("passwordEnc","")=="","forget");
                 Check(ScheduleService.Record(ref cfg,key,true),"reserve");
                 cfg=Cfg.Load(path);
+                Check(cfg.GetInt("watch.intervalSec",0)==91,"preserve seconds");
                 Check(ScheduleService.Last(cfg)==key,"crash during schedule");
                 Check(ScheduleService.Record(ref cfg,key,false),"complete");
                 Check(Cfg.Load(path).Get("schedule.pending","")=="" && ScheduleService.Last(cfg)==key,"cleared");
@@ -81,7 +88,7 @@ namespace CampusAuth
                 Check(!SettingsService.Commit(ref cfg,draft) && !cfg.GetBool("auto.enabled",false),"rollback");
             }
             finally { System.IO.File.Delete(path); }
-            using (var form = new MainForm(true))
+            using (var form = new MainForm(true, new Cfg()))
             {
                 bool hidden=false;
                 form.Shown += delegate {

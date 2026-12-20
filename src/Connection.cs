@@ -53,7 +53,8 @@ namespace CampusAuth
             string id = a.Id ?? a.Name;
             LoginProgress prior;
             prior = attempts.Get(a);
-            bool used = !userRequested && prior != null && !prior.CanCheck(clock.ElapsedMilliseconds);
+            string pending = snapshot.Get("schedule.pending","");
+            bool used = !userRequested && (pending.Length>0 || (prior != null && !prior.CanCheck(clock.ElapsedMilliseconds)));
             int version = generation;
             int revision = scheduleKey == null ? autoRevision : scheduleRevision;
             Func<bool> active = () => userRequested ||
@@ -101,18 +102,29 @@ namespace CampusAuth
                 if (version != generation || !active()) return;
                 if (progress != null) attempts.Put(a,progress);
                 if ((progress == null || !progress.Submitted) && RecoveryPolicy.Finished(up, progress)) FinishSchedule(scheduleKey);
-                if (up) { attempts.Remove(id); retryAt=0; }
+                if (up)
+                {
+                    attempts.Remove(id);
+                    retryAt=0;
+                    if (pending.Length>0 && scheduleKey==null) FinishSchedule(pending);
+                }
                 else if (progress != null)
                 {
                     int delay = progress.Backoff(clock.ElapsedMilliseconds);
-                    if (chkAuto.Checked) retryAt = delay > 0 ? progress.Next : 0;
+                    if (chkAuto.Checked)
+                    {
+                        retryAt = delay > 0 ? progress.Next : 0;
+                        if (retryAt>0) pulse.Interval=1000;
+                    }
                 }
-                else if (used)
+                else if (used && prior!=null)
                 {
                     int remaining = prior.Remaining(clock.ElapsedMilliseconds);
                     if (remaining > 0 && chkAuto.Checked) retryAt = prior.Next;
                 }
                 else if (st.State == "unknown" || st.State == "offline") WaitForNetwork();
+                if (!up && !used && progress!=null && !progress.Retryable)
+                    Log(progress.Submitted ? "已发起认证，等待确认。自动重复提交已暂停。" : "请检查设置或使用浏览器，当前连接已暂停重试。");
                 if (value.Item2 != null) Log(value.Item2);
                 ApplyState(st, a);
                 if (up && chkHotspot.Checked) UpdateHotspot(a, true, true);

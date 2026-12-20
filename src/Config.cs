@@ -84,6 +84,14 @@ namespace CampusAuth
 
             var schedule = Section(root, "schedule");
             ValidateBoolean(schedule, "enabled");
+            foreach (string field in new[]{"lastRun","pending"})
+            {
+                object value;
+                DateTime parsed;
+                if (schedule!=null && schedule.TryGetValue(field,out value) &&
+                    !DateTime.TryParseExact(value as string,"yyyy-MM-dd HH:mm",CultureInfo.InvariantCulture,DateTimeStyles.None,out parsed))
+                    throw new InvalidDataException("Invalid schedule timestamp");
+            }
             object times;
             if (schedule != null && schedule.TryGetValue("times", out times))
             {

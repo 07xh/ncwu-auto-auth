@@ -106,10 +106,10 @@ namespace CampusAuth
         }
 
 
-        public MainForm(bool silent = false)
+        public MainForm(bool silent = false, Cfg offlineConfig = null)
         {
             logPath = Path.Combine(Application.StartupPath, "campus-auth.log");
-            cfg = Cfg.Load(Path.Combine(Application.StartupPath, "config.json"));
+            cfg = offlineConfig ?? Cfg.Load(Path.Combine(Application.StartupPath, "config.json"));
 
             tray.Icon=SystemIcons.Application;
             tray.Text="NCWU 校园网自动认证";
@@ -689,7 +689,7 @@ namespace CampusAuth
             var grid = CreatePageGrid(page, new[] { 238, 180 });
 
             Panel configBody;
-            CreateCard(grid, 0, 0, 2, "认证参数", "保存本机使用的门户、账号与网卡信息", out configBody);
+            CreateCard(grid, 0, 0, 2, "认证参数", "密码留空保留原值，删除请使用专用按钮", out configBody);
             Label hostLabel = AddField(configBody, "门户地址", txtHost, 0, 0, 400);
             Label acLabel = AddField(configBody, "AC 地址", txtAc, 420, 0, 400);
             Label accountLabel = AddField(configBody, "账号", txtAccount, 0, 42, 400);

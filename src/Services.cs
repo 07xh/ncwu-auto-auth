@@ -69,6 +69,18 @@ namespace CampusAuth
         public void Clear() { records.Clear(); }
     }
 
+    sealed class HotspotQueue
+    {
+        Adapter pending;
+        public void Enqueue(Adapter adapter) { pending=adapter; }
+        public Adapter Take(Adapter current)
+        {
+            var next=pending;
+            pending=null;
+            return RecoveryPolicy.Same(next,current) ? next : null;
+        }
+    }
+
     static class DiagnosticsService
     {
         public static string Summary()
@@ -96,6 +108,7 @@ namespace CampusAuth
             var pause = menu.Items.Add("暂停自动连接 30 分钟",null,delegate {
                 pauseUntil = Paused ? 0 : clock.ElapsedMilliseconds + 1800000;
                 autoRevision++; scheduleRevision++;
+                pulse.Interval=1000;
                 Log(Paused ? "自动保活和定时连接已暂停 30 分钟" : "已恢复自动连接");
                 if (!Paused) QueueRecovery(1);
             });
@@ -140,12 +153,14 @@ namespace CampusAuth
             string label = "校园网 · " + networkLabel + (deadline>now ?
                 (Paused ? " · 暂停 " : " · 重试 ") + ((deadline-now+999)/1000) + " 秒" : "");
             if (tray.Text!=label) tray.Text=label;
+            int interval = deadline>now || pendingCheck ? 1000 : 10000;
+            if (pulse.Interval!=interval) pulse.Interval=interval;
         }
 
         async void CheckNetwork(bool manual,bool automatic)
         {
             if (IsDisposed || lifetime.IsCancellationRequested) return;
-            if (busy) { if (automatic) pendingCheck=true; return; }
+            if (busy) { if (automatic) { pendingCheck=true; pulse.Interval=1000; } return; }
             if (automatic && !Visible && (!chkAuto.Checked || Paused) && DueKey()==null) return;
             int version = generation;
             SetBusy(true,null);
