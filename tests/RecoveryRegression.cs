@@ -42,6 +42,11 @@ namespace CampusAuth
             Check(!RecoveryPolicy.Same(a,b), "DHCP");
             b.Ip=a.Ip; b.Id="b";
             Check(!RecoveryPolicy.Same(a,b), "adapter replaced");
+            var cards = new List<Adapter> { new Adapter { Name="other" }, new Adapter { Name="wifi", Wireless=true } };
+            Check(RecoveryPolicy.Select(cards,"missing",false)==1, "wireless fallback");
+            Check(RecoveryPolicy.Select(cards,"other",false)==0, "saved wired");
+            Check(RecoveryPolicy.Select(cards,"wifi",true)==1, "explicit selection");
+            Check(RecoveryPolicy.Select(new List<Adapter>(),"missing",false)==-1, "boot without network");
             using (var form = new MainForm(true))
                 Check(!form.Visible, "tray startup");
             Console.WriteLine("PASS recovery policy and tray construction");

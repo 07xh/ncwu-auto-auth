@@ -825,7 +825,7 @@ namespace CampusAuth
         }
 
         public static string ModernLogin(Cfg cfg, Adapter a, out bool verified, bool submit,
-            CancellationToken cancellationToken = default(CancellationToken), LoginProgress progress = null) 
+            CancellationToken cancellationToken = default(CancellationToken), LoginProgress progress = null)
         {
             verified = false;
             progress = progress ?? new LoginProgress();
@@ -898,6 +898,7 @@ namespace CampusAuth
                 "wlan_ac_name", acName, "jsVersion", "4.2", "terminal_type", "1", "lang", "zh-cn",
                 "callback", "campus_cb");
             cancellationToken.ThrowIfCancellationRequested();
+            if (progress.Current != null && !progress.Current()) return progress.Transient();
             progress.Submitted = true;
             var reply = BrowserJson(Http(baseUrl + "portal/login?" + qs, "GET", null, a.Ip, 10000,
                 false, landing, cancellationToken));

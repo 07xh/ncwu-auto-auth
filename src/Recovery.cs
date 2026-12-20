@@ -9,6 +9,7 @@ namespace CampusAuth
 {
     sealed class LoginProgress
     {
+        public Func<bool> Current;
         public bool Submitted;
         public bool Retryable;
         public int Failures;
@@ -44,6 +45,15 @@ namespace CampusAuth
             return null;
         }
 
+        public static int Select(List<Adapter> adapters, string preferred, bool explicitChoice)
+        {
+            int index = Portal.PreferredIndex(adapters, preferred);
+            if (index < 0 || explicitChoice || String.Equals(adapters[index].Name, preferred, StringComparison.OrdinalIgnoreCase))
+                return index;
+            int wireless = adapters.FindIndex(x => x.Wireless);
+            return wireless < 0 ? index : wireless;
+        }
+
         public static bool Same(Adapter x, Adapter y)
         {
             return x != null && y != null && x.Id == y.Id && x.Index == y.Index &&
@@ -59,7 +69,8 @@ namespace CampusAuth
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         DateTime scheduleSince = DateTime.Now;
         long startupUntil;
-        int generation;
+        volatile int generation;
+        volatile int hotspotVersion;
         string preferredName;
         bool monitorStarted;
 
@@ -138,11 +149,13 @@ namespace CampusAuth
             string key = RecoveryPolicy.Due(now, scheduleSince, TimesList(), lastFireKey);
             if (key == null) return;
             RefreshAdapters();
-            if (SelectedAdapter() == null) return;
+            var adapter = SelectedAdapter();
+            if (adapter == null || (!adapter.Wireless && !String.Equals(adapter.Name,
+                cfg.Get("interface","auto"), StringComparison.OrdinalIgnoreCase))) return;
             lastFireKey = key;
             cfg.Set("schedule.lastRun", key);
             SaveSettings();
-            ModernAutoTick(SelectedAdapter());
+            ModernAutoTick(adapter);
         }
     }
 }
