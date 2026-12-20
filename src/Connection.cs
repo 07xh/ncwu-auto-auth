@@ -20,10 +20,10 @@ namespace CampusAuth
         {
             if (chkAuto.Checked)
             {
-                if ((int)numInterval.Value < 1) numInterval.Value = 1;
-                tmrAuto.Interval = (int)numInterval.Value * 60 * 1000;
+                
+                tmrAuto.Interval = (int)numInterval.Value * 1000;
                 tmrAuto.Start();
-                if (!quiet) Log("已开启自动保活，每 " + numInterval.Value + " 分钟检查一次");
+                if (!quiet) Log("已开启自动保活，每 " + numInterval.Value + " 秒检查一次");
             }
             else
             {
@@ -52,7 +52,7 @@ namespace CampusAuth
             if (HoldAutomaticAuthentication(snapshot,userRequested)) { RefreshStatus(); return; }
             string id = a.Id ?? a.Name;
             LoginProgress prior;
-            attempts.TryGetValue(id, out prior);
+            prior = attempts.Get(a);
             bool used = !userRequested && prior != null && !prior.CanCheck(clock.ElapsedMilliseconds);
             int version = generation;
             int revision = scheduleKey == null ? autoRevision : scheduleRevision;
@@ -69,7 +69,10 @@ namespace CampusAuth
                     {
                         progress = new LoginProgress {
                             Failures = prior == null ? 0 : prior.Failures,
-                            Current = () => Portal.GetAdapters().Exists(x => RecoveryPolicy.Same(a,x)) && version == generation && active()
+                            Current = () => Portal.GetAdapters().Exists(x => RecoveryPolicy.Same(a,x)) &&
+                                version == generation && active() &&
+                                (scheduleKey == null || (bool)Invoke((Func<bool>)(() =>
+                                    !lifetime.IsCancellationRequested && version == generation && active() && ReserveSchedule(scheduleKey))))
                         };
                         bool ready;
                         try
@@ -93,21 +96,21 @@ namespace CampusAuth
                 var st = value.Item1;
                 bool up = Portal.CanShareHotspot(st);
                 var progress = value.Item3;
-                if (progress != null && progress.Submitted) attempts[id] = progress;
+                if (progress != null && progress.Submitted) attempts.Put(a,progress);
                 if (progress != null && progress.Submitted) FinishSchedule(scheduleKey);
                 if (version != generation || !active()) return;
-                if (progress != null) attempts[id] = progress;
-                if (RecoveryPolicy.Finished(up, progress ?? prior)) FinishSchedule(scheduleKey);
-                if (up) attempts.Remove(id);
+                if (progress != null) attempts.Put(a,progress);
+                if ((progress == null || !progress.Submitted) && RecoveryPolicy.Finished(up, progress)) FinishSchedule(scheduleKey);
+                if (up) { attempts.Remove(id); retryAt=0; }
                 else if (progress != null)
                 {
                     int delay = progress.Backoff(clock.ElapsedMilliseconds);
-                    if (delay > 0 && chkAuto.Checked && delay <= 45) QueueRecovery(delay);
+                    if (chkAuto.Checked) retryAt = delay > 0 ? progress.Next : 0;
                 }
                 else if (used)
                 {
                     int remaining = prior.Remaining(clock.ElapsedMilliseconds);
-                    if (remaining > 0 && chkAuto.Checked) QueueRecovery(remaining);
+                    if (remaining > 0 && chkAuto.Checked) retryAt = prior.Next;
                 }
                 else if (st.State == "unknown" || st.State == "offline") WaitForNetwork();
                 if (value.Item2 != null) Log(value.Item2);
@@ -118,10 +121,7 @@ namespace CampusAuth
 
         void AutoTick()
         {
-            if (busy || !chkAuto.Checked) return;
-            RefreshAdapters();
-            if (SelectedAdapter() == null) { RefreshStatus(); WaitForNetwork(); return; }
-            ModernAutoTick(SelectedAdapter());
+            if (chkAuto.Checked && !Paused) CheckNetwork(false,true);
         }
 
         // ---------- 定时连接 ----------
@@ -146,8 +146,7 @@ namespace CampusAuth
                 lstTimes.Items.Add(t);
                 lstTimes.Items[lstTimes.Items.Count - 1] = t;
             }
-            ApplySchedule(true);
-            Log("已添加定时连接：" + t);
+            if (ApplySchedule(true)) Log("已添加定时连接：" + t);
         }
 
         void DelTime()
@@ -155,21 +154,25 @@ namespace CampusAuth
             if (lstTimes.SelectedIndex < 0) { Log("先在列表里选中要删除的时间点"); return; }
             string t = Convert.ToString(lstTimes.SelectedItem);
             lstTimes.Items.RemoveAt(lstTimes.SelectedIndex);
-            ApplySchedule(true);
-            Log("已删除定时连接：" + t);
+            if (ApplySchedule(true)) Log("已删除定时连接：" + t);
         }
 
-        void ApplySchedule(bool save)
+        bool ApplySchedule(bool save)
         {
+            bool enabling = !cfg.GetBool("schedule.enabled",false) && chkSched.Checked;
+            if (save)
+            {
+                var draft = cfg.Snapshot();
+                draft.SetList("schedule.times", TimesList());
+                draft.Set("schedule.enabled", chkSched.Checked);
+                if (!CommitSettings(draft)) return false;
+            }
             scheduleRevision++;
-            scheduleSince = DateTime.Now;
+            if (!save || enabling) scheduleSince = DateTime.Now;
             tmrSched.Interval = 20000;
             if (chkSched.Checked) tmrSched.Start(); else tmrSched.Stop();
 
-            if (!save) return;
-            cfg.SetList("schedule.times", TimesList());
-            cfg.Set("schedule.enabled", chkSched.Checked);
-            SaveSettings();
+            return true;
         }
 
         public static string ScheduleKey(DateTime now,List<string> times,string last,bool busy)

@@ -14,7 +14,7 @@ namespace CampusAuth
         public bool Submitted;
         public int Remaining(long now)
         {
-            if (Submitted || !Retryable || Next <= now || Failures > 3) return 0;
+            if (Submitted || !Retryable || Next <= now) return 0;
             return (int)((Next - now + 999) / 1000);
         }
         public bool Retryable;
@@ -59,8 +59,8 @@ namespace CampusAuth
         public static int Select(List<Adapter> adapters, string preferred, bool explicitChoice)
         {
             int index = Portal.PreferredIndex(adapters, preferred);
-            if (index < 0 || explicitChoice || String.Equals(adapters[index].Name, preferred, StringComparison.OrdinalIgnoreCase))
-                return index;
+            if (index < 0 || String.Equals(adapters[index].Name, preferred, StringComparison.OrdinalIgnoreCase)) return index;
+            if (explicitChoice) return -1;
             int wireless = adapters.FindIndex(x => x.Wireless);
             return wireless < 0 ? index : wireless;
         }
@@ -74,8 +74,7 @@ namespace CampusAuth
 
     partial class MainForm
     {
-        readonly Dictionary<string,LoginProgress> attempts =
-            new Dictionary<string,LoginProgress>(StringComparer.OrdinalIgnoreCase);
+        readonly ConnectionManager attempts = new ConnectionManager();
         readonly Timer recovery = new Timer();
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         DateTime scheduleSince = DateTime.Now;
@@ -89,7 +88,10 @@ namespace CampusAuth
 
         void StartRecovery()
         {
-            lastFireKey = cfg.Get("schedule.lastRun", "");
+            lastFireKey = ScheduleService.Last(cfg);
+            if (cfg.Get("schedule.pending","").Length > 0) Log("上次定时认证结果待确认，已阻止相同时刻重放。");
+            pulse.Tick += Pulse;
+            pulse.Start();
             recovery.Tick += Recover;
             NetworkChange.NetworkAddressChanged += AddressChanged;
             NetworkChange.NetworkAvailabilityChanged += AvailabilityChanged;
@@ -142,10 +144,7 @@ namespace CampusAuth
         {
             recovery.Stop();
             if (busy) { QueueRecovery(2); return; }
-            ScheduleTick();
-            if (busy) return;
-            if (chkAuto.Checked) AutoTick();
-            else if (Visible) { RefreshAdapters(); RefreshStatus(); }
+            CheckNetwork(false,true);
         }
 
         void WaitForNetwork()
@@ -155,23 +154,32 @@ namespace CampusAuth
 
         void RunSchedule()
         {
-            if (!chkSched.Checked || busy || !cfg.CanSave) return;
-            DateTime now = DateTime.Now;
-            string key = RecoveryPolicy.Due(now, scheduleSince, TimesList(), lastFireKey);
-            if (key == null) return;
-            RefreshAdapters();
-            var adapter = SelectedAdapter();
-            if (adapter == null || (!adapter.Wireless && !String.Equals(adapter.Name,
-                cfg.Get("interface","auto"), StringComparison.OrdinalIgnoreCase))) return;
-            ModernAutoTick(adapter, false, key);
+            if (DueKey() != null) CheckNetwork(false,true);
+        }
+
+        string DueKey()
+        {
+            if (!chkSched.Checked || !cfg.CanSave || Paused) return null;
+            return RecoveryPolicy.Due(DateTime.Now, scheduleSince, TimesList(), lastFireKey);
+        }
+
+        bool ReserveSchedule(string key)
+        {
+            if (key == null) return true;
+            if (!ScheduleService.Record(ref cfg,key,true))
+            {
+                Log("无法记录定时任务，已暂停本次提交。");
+                return false;
+            }
+            lastFireKey = key;
+            return true;
         }
 
         void FinishSchedule(string key)
         {
-            if (String.IsNullOrEmpty(key) || key == lastFireKey) return;
-            lastFireKey = key;
-            cfg.Set("schedule.lastRun", key);
-            SaveSettings();
+            if (String.IsNullOrEmpty(key)) return;
+            if (ScheduleService.Record(ref cfg,key,false)) lastFireKey = key;
+            else Log("定时结果写入失败，请检查目录权限。");
         }
     }
 }

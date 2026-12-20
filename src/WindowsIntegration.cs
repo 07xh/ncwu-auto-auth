@@ -55,8 +55,9 @@ namespace CampusAuth
                     if (File.Exists(link)) File.Delete(link);
                     Log("已取消开机自启");
                 }
-                cfg.Set("auto.startWithWindows", on);
-                SaveSettings();
+                var draft = cfg.Snapshot();
+                draft.Set("auto.startWithWindows", on);
+                if (!CommitSettings(draft)) Log("启动快捷方式已更新，配置副本未同步。");
             }
             catch (Exception ex)
             {
@@ -71,6 +72,9 @@ namespace CampusAuth
 
         string lastHotspotState = "";
         bool hotspotBusy;
+        Adapter pendingHotspot, hotspotStarted;
+        bool missingScript;
+        long lastStatusAt = -60000;
 
         void EnsureHotspot()
         {
@@ -79,11 +83,21 @@ namespace CampusAuth
 
         async void UpdateHotspot(Adapter a, bool start, bool justVerified = false)
         {
-            if (!chkHotspot.Checked || a == null || hotspotBusy || IsDisposed || !IsHandleCreated || lifetime.IsCancellationRequested || !cfg.CanSave || !Portal.SupportsPortal(cfg)) return;
+            if (!chkHotspot.Checked || a == null || IsDisposed || !IsHandleCreated || lifetime.IsCancellationRequested || !cfg.CanSave || !Portal.SupportsPortal(cfg)) return;
+            if (start && RecoveryPolicy.Same(a,hotspotStarted)) return;
+            if (hotspotBusy) { if (start) pendingHotspot=a; return; }
+            if (!start && clock.ElapsedMilliseconds-lastStatusAt<30000) return;
             int version = generation;
             int request = hotspotVersion;
             string script = Path.Combine(Application.StartupPath,"hotspot.ps1");
-            if(!File.Exists(script)) return;
+            if (!File.Exists(script))
+            {
+                if (!missingScript) Log("缺少 hotspot.ps1，请将脚本放在程序同一目录。");
+                missingScript=true;
+                return;
+            }
+            missingScript=false;
+            if (!start) lastStatusAt=clock.ElapsedMilliseconds;
             Cfg snapshot = cfg.Snapshot();
             hotspotBusy = true;
             try
@@ -116,10 +130,18 @@ namespace CampusAuth
                 else if(state=="Off" && lastHotspotState!="Off") Log("Windows 移动热点：未开启");
                 else if(state=="Unknown" && lastHotspotState!="Unknown") Log("无法读取 Windows 热点状态");
                 if(start && state!="On" && result!="READ_ONLY") Log("Windows 尚未确认热点开启：" + result);
+                if (start && state=="On") hotspotStarted=a;
                 lastHotspotState=state;
             }
             catch(Exception error) { if (!IsDisposed && IsHandleCreated) Log("热点检查失败：" + error.GetType().Name); }
-            finally {hotspotBusy=false;}
+            finally
+            {
+                hotspotBusy=false;
+                var queued=pendingHotspot;
+                pendingHotspot=null;
+                if (!IsDisposed && queued!=null && RecoveryPolicy.Same(queued,SelectedAdapter()))
+                    UpdateHotspot(queued,true);
+            }
         }
 
         internal static Portal.ChildResult RunTool(string exe, string arguments, CancellationToken cancellationToken = default(CancellationToken))

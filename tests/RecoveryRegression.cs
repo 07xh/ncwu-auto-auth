@@ -24,7 +24,7 @@ namespace CampusAuth
             foreach (int delay in new[] {5,15,45,300,300})
             {
                 Check(p.Backoff(now) == delay, "delay");
-                Check(p.Remaining(now + 1) == (delay <= 45 ? delay : 0), "early network signal");
+                Check(p.Remaining(now + 1) == delay, "early network signal");
                 now += delay * 1000;
                 Check(p.Remaining(now)==0, "no extra timer at deadline");
                 Check(!p.CanCheck(now-1) && p.CanCheck(now), "deadline");
@@ -54,8 +54,45 @@ namespace CampusAuth
             Check(RecoveryPolicy.Select(cards,"other",false)==0, "saved wired");
             Check(RecoveryPolicy.Select(cards,"wifi",true)==1, "explicit selection");
             Check(RecoveryPolicy.Select(new List<Adapter>(),"missing",false)==-1, "boot without network");
+            Check(RecoveryPolicy.Select(cards,"missing",true)==-1,"missing explicit adapter");
+            var manager = new ConnectionManager();
+            manager.Put(a,new LoginProgress { Retryable=true });
+            manager.Observe(new List<Adapter>());
+            Check(manager.Get(a)==null,"disconnected before submit");
+            manager.Put(a,new LoginProgress { Submitted=true });
+            manager.Observe(new List<Adapter>());
+            Check(manager.Get(a).Submitted,"uncertain submission held");
+            var path=System.IO.Path.GetTempFileName();
+            try
+            {
+                var cfg=new Cfg { FilePath=path };
+                cfg.Set("passwordEncC","dummy");
+                cfg.Set("passwordEnc","dummy");
+                SettingsService.Forget(cfg);
+                Check(cfg.Get("passwordEncC","")=="" && cfg.Get("passwordEnc","")=="","forget");
+                Check(ScheduleService.Record(ref cfg,key,true),"reserve");
+                cfg=Cfg.Load(path);
+                Check(ScheduleService.Last(cfg)==key,"crash during schedule");
+                Check(ScheduleService.Record(ref cfg,key,false),"complete");
+                Check(Cfg.Load(path).Get("schedule.pending","")=="" && ScheduleService.Last(cfg)==key,"cleared");
+                var draft=cfg.Snapshot();
+                draft.CanSave=false;
+                draft.Set("auto.enabled",true);
+                Check(!SettingsService.Commit(ref cfg,draft) && !cfg.GetBool("auto.enabled",false),"rollback");
+            }
+            finally { System.IO.File.Delete(path); }
             using (var form = new MainForm(true))
-                Check(!form.Visible, "tray startup");
+            {
+                bool hidden=false;
+                form.Shown += delegate {
+                    form.BeginInvoke((Action)delegate {
+                        hidden=!form.Visible;
+                        form.Close();
+                    });
+                };
+                System.Windows.Forms.Application.Run(form);
+                Check(hidden,"tray message loop");
+            }
             Console.WriteLine("PASS recovery policy and tray construction");
             return 0;
         }
