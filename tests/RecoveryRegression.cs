@@ -13,17 +13,24 @@ namespace CampusAuth
         [STAThread]
         static int Main()
         {
+            Check(!RecoveryPolicy.Finished(false,null), "no network keeps schedule open");
+            Check(RecoveryPolicy.Finished(true,null), "online completes schedule");
             var p = new LoginProgress();
+            Check(RecoveryPolicy.Finished(false,p), "manual stop completes schedule");
             Check(!p.CanCheck(0), "manual intervention");
             p.Transient();
+            Check(!RecoveryPolicy.Finished(false,p), "temporary outage remains pending");
             long now = 0;
             foreach (int delay in new[] {5,15,45,300,300})
             {
                 Check(p.Backoff(now) == delay, "delay");
+                Check(p.Remaining(now + 1) == (delay <= 45 ? delay : 0), "early network signal");
                 now += delay * 1000;
+                Check(p.Remaining(now)==0, "no extra timer at deadline");
                 Check(!p.CanCheck(now-1) && p.CanCheck(now), "deadline");
             }
             p.Submitted = true;
+            Check(RecoveryPolicy.Finished(false,p), "submitted schedule cannot replay");
             p.Transient();
             Check(!p.CanCheck(long.MaxValue) && p.Backoff(now)==0, "ambiguous submission");
             var t = new DateTime(2026,12,20,0,2,30);

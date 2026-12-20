@@ -10,7 +10,13 @@ namespace CampusAuth
     sealed class LoginProgress
     {
         public Func<bool> Current;
+        public PortalState VerifiedState;
         public bool Submitted;
+        public int Remaining(long now)
+        {
+            if (Submitted || !Retryable || Next <= now || Failures > 3) return 0;
+            return (int)((Next - now + 999) / 1000);
+        }
         public bool Retryable;
         public int Failures;
         public long Next;
@@ -32,6 +38,11 @@ namespace CampusAuth
 
     static class RecoveryPolicy
     {
+        public static bool Finished(bool online, LoginProgress attempt)
+        {
+            return online || (attempt != null && (attempt.Submitted || !attempt.Retryable));
+        }
+
         public static string Due(DateTime now, DateTime since, List<string> times, string last)
         {
             DateTime minute = now.Date.AddHours(now.Hour).AddMinutes(now.Minute);
@@ -70,6 +81,8 @@ namespace CampusAuth
         DateTime scheduleSince = DateTime.Now;
         long startupUntil;
         volatile int generation;
+        volatile int autoRevision;
+        volatile int scheduleRevision;
         volatile int hotspotVersion;
         string preferredName;
         bool monitorStarted;
@@ -83,9 +96,7 @@ namespace CampusAuth
             SystemEvents.PowerModeChanged += PowerChanged;
             monitorStarted = true;
             startupUntil = clock.ElapsedMilliseconds + 45000;
-            if (chkAuto.Checked) AutoTick();
-            else { RefreshAdapters(); RefreshStatus(); }
-            ScheduleTick();
+            Recover(this, EventArgs.Empty);
         }
 
         void StopRecovery()
@@ -134,7 +145,7 @@ namespace CampusAuth
             ScheduleTick();
             if (busy) return;
             if (chkAuto.Checked) AutoTick();
-            else { RefreshAdapters(); RefreshStatus(); }
+            else if (Visible) { RefreshAdapters(); RefreshStatus(); }
         }
 
         void WaitForNetwork()
@@ -152,10 +163,15 @@ namespace CampusAuth
             var adapter = SelectedAdapter();
             if (adapter == null || (!adapter.Wireless && !String.Equals(adapter.Name,
                 cfg.Get("interface","auto"), StringComparison.OrdinalIgnoreCase))) return;
+            ModernAutoTick(adapter, false, key);
+        }
+
+        void FinishSchedule(string key)
+        {
+            if (String.IsNullOrEmpty(key) || key == lastFireKey) return;
             lastFireKey = key;
             cfg.Set("schedule.lastRun", key);
             SaveSettings();
-            ModernAutoTick(adapter);
         }
     }
 }

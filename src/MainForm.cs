@@ -87,6 +87,7 @@ namespace CampusAuth
             WindowState = FormWindowState.Normal;
             Activate();
             tray.Visible = false;
+            if (!busy) { RefreshAdapters(); RefreshStatus(); }
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
@@ -310,6 +311,7 @@ namespace CampusAuth
             chkAuto.CheckedChanged += delegate
             {
                 if (loading) return;
+                autoRevision++;
                 cfg.Set("auto.enabled", chkAuto.Checked);
                 if (chkAuto.Checked) { cfg.Set("auto.manualHold", false); attempts.Clear(); if (cfg.Get("interface", "auto") == "auto") Log("有线网需选择并保存网卡；无线需匹配校园 SSID。"); }
                 SaveSettings();

@@ -39,7 +39,7 @@ namespace CampusAuth
             return !userRequested && cfg.GetBool("auto.manualHold",false);
         }
 
-        void ModernAutoTick(Adapter a, bool userRequested = false)
+        void ModernAutoTick(Adapter a, bool userRequested = false, string scheduleKey = null)
         {
             if (busy) return;
             if (a == null) { if(userRequested) Log("没有可用网卡"); return; }
@@ -55,24 +55,27 @@ namespace CampusAuth
             attempts.TryGetValue(id, out prior);
             bool used = !userRequested && prior != null && !prior.CanCheck(clock.ElapsedMilliseconds);
             int version = generation;
+            int revision = scheduleKey == null ? autoRevision : scheduleRevision;
+            Func<bool> active = () => userRequested ||
+                revision == (scheduleKey == null ? autoRevision : scheduleRevision);
             RunWork(userRequested ? "正在检测并尝试校园网认证…" : null, token =>
             {
                 var st = Portal.GetState(snapshot, a, token);
                 string note = null;
                 LoginProgress progress = null;
-                if (Portal.CanAutoAttempt(st, used))
+                if (active() && version == generation && Portal.CanAutoAttempt(st, used))
                 {
                     if (Portal.AllowedCampusAdapter(snapshot, a, token))
                     {
                         progress = new LoginProgress {
                             Failures = prior == null ? 0 : prior.Failures,
-                            Current = () => version == generation && Portal.GetAdapters().Exists(x => RecoveryPolicy.Same(a,x))
+                            Current = () => Portal.GetAdapters().Exists(x => RecoveryPolicy.Same(a,x)) && version == generation && active()
                         };
                         bool ready;
                         try
                         {
                             note = Portal.ModernLogin(snapshot, a, out ready, true, token, progress);
-                            if (progress.Submitted) st = Portal.GetState(snapshot, a, token);
+                            if (progress.Submitted) st = progress.VerifiedState ?? Portal.GetState(snapshot, a, token);
                         }
                         catch (OperationCanceledException) { throw; }
                         catch (Exception ex)
@@ -90,13 +93,21 @@ namespace CampusAuth
                 var st = value.Item1;
                 bool up = Portal.CanShareHotspot(st);
                 var progress = value.Item3;
+                if (progress != null && progress.Submitted) attempts[id] = progress;
+                if (progress != null && progress.Submitted) FinishSchedule(scheduleKey);
+                if (version != generation || !active()) return;
                 if (progress != null) attempts[id] = progress;
-                if (version != generation) return;
+                if (RecoveryPolicy.Finished(up, progress ?? prior)) FinishSchedule(scheduleKey);
                 if (up) attempts.Remove(id);
                 else if (progress != null)
                 {
                     int delay = progress.Backoff(clock.ElapsedMilliseconds);
                     if (delay > 0 && chkAuto.Checked && delay <= 45) QueueRecovery(delay);
+                }
+                else if (used)
+                {
+                    int remaining = prior.Remaining(clock.ElapsedMilliseconds);
+                    if (remaining > 0 && chkAuto.Checked) QueueRecovery(remaining);
                 }
                 else if (st.State == "unknown" || st.State == "offline") WaitForNetwork();
                 if (value.Item2 != null) Log(value.Item2);
@@ -150,6 +161,7 @@ namespace CampusAuth
 
         void ApplySchedule(bool save)
         {
+            scheduleRevision++;
             scheduleSince = DateTime.Now;
             tmrSched.Interval = 20000;
             if (chkSched.Checked) tmrSched.Start(); else tmrSched.Stop();

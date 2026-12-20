@@ -911,8 +911,9 @@ namespace CampusAuth
                     : "门户未确认登录，请用浏览器";
             }
             if (cancellationToken.WaitHandle.WaitOne(1200)) cancellationToken.ThrowIfCancellationRequested();
-            verified = CampusRedirect(host, a, cancellationToken) == null && CheckPublic(a, cancellationToken);
-            return verified ? "新版登录成功，校园网外网已验证" : "门户返回成功，但该网卡的外网未通过验证";
+            progress.VerifiedState = GetState(cfg, a, cancellationToken);
+            verified = CanShareHotspot(progress.VerifiedState);
+            return verified ? "新版登录成功，校园网外网已验证" : "门户返回成功，但尚未确认校园认证及外网状态";
         }
 
         public static bool CanAutoAttempt(PortalState st, bool alreadyAttempted)
