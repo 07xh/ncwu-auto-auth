@@ -12,7 +12,7 @@ using System.Windows.Forms;
 
 namespace CampusAuth
 {
-    class MainForm : Form
+    partial class MainForm : Form
     {
 
         Cfg cfg;
@@ -87,11 +87,14 @@ namespace CampusAuth
             WindowState = FormWindowState.Normal;
             Activate();
             tray.Visible = false;
+            CheckNetwork(false, false);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             try { lifetime.Cancel(); } catch (ObjectDisposedException) { }
+            StopRecovery();
+            pulse.Dispose();
             tmrAuto.Stop(); tmrSched.Stop();
             tmrAuto.Dispose(); tmrSched.Dispose();
             tray.Visible = false;
@@ -103,26 +106,28 @@ namespace CampusAuth
         }
 
 
-        public MainForm()
+        public MainForm(bool silent = false, Cfg offlineConfig = null)
         {
             logPath = Path.Combine(Application.StartupPath, "campus-auth.log");
-            cfg = Cfg.Load(Path.Combine(Application.StartupPath, "config.json"));
+            cfg = offlineConfig ?? Cfg.Load(Path.Combine(Application.StartupPath, "config.json"));
 
             tray.Icon=SystemIcons.Application;
             tray.Text="NCWU 校园网自动认证";
             var menu=new ContextMenuStrip();
             menu.Items.Add("打开",null,delegate{RestoreWindow();});
+            AddTrayCommands(menu);
             menu.Items.Add("退出",null,delegate{Close();});
             tray.ContextMenuStrip=menu;
             tray.DoubleClick+=delegate{RestoreWindow();};
             BuildUi();
+            if (silent) WindowState = FormWindowState.Minimized;
             Shown += delegate
             {
                 LoadConfigToUi();
                 if (!cfg.CanSave)
                     Log("配置文件读取失败（" + cfg.LoadError + "），已禁用自动认证和配置保存。请先备份并修复 config.json，再重新启动。");
-                RefreshAdapters();
-                RefreshStatus();
+                if (silent) { tray.Visible = true; Hide(); }
+                StartRecovery();
             };
 
         }
@@ -261,11 +266,16 @@ namespace CampusAuth
             cmbAdapter.DropDownStyle = ComboBoxStyle.DropDownList;
             cmbAdapter.FlatStyle = FlatStyle.Flat;
             cmbAdapter.Font = new Font(Font.FontFamily, 9F);
-            cmbAdapter.SelectedIndexChanged += delegate { if (!rebuildingAdapters && !loading) RefreshStatus(); };
+            cmbAdapter.SelectedIndexChanged += delegate {
+                if (rebuildingAdapters || loading) return;
+                preferredName = SelectedAdapter() == null ? null : SelectedAdapter().Name;
+                generation++;
+                RefreshStatus();
+            };
 
             btnRefresh.Text = "刷新网卡";
             StyleButton(btnRefresh, false);
-            btnRefresh.Click += delegate { RefreshAdapters(); RefreshStatus(); };
+            btnRefresh.Click += delegate { CheckNetwork(false, false); };
 
             lblStatus.Text = "正在读取网络状态…";
             lblStatus.Font = new Font(Font.FontFamily, 17F, FontStyle.Bold);
@@ -283,11 +293,11 @@ namespace CampusAuth
 
             btnAuthenticate.Text = "立即认证";
             StyleButton(btnAuthenticate, true);
-            btnAuthenticate.Click += delegate { ModernAutoTick(SelectedAdapter(), true); };
+            btnAuthenticate.Click += delegate { CheckNetwork(true, false); };
 
             btnTest.Text = "检测连接";
             StyleButton(btnTest, false);
-            btnTest.Click += delegate { RefreshStatus(); };
+            btnTest.Click += delegate { CheckNetwork(false,false); };
 
             txtLog.Multiline = true;
             txtLog.ScrollBars = ScrollBars.Vertical;
@@ -303,19 +313,28 @@ namespace CampusAuth
             chkAuto.CheckedChanged += delegate
             {
                 if (loading) return;
-                cfg.Set("auto.enabled", chkAuto.Checked);
-                if (chkAuto.Checked) { cfg.Set("auto.manualHold", false); modernOutages.Clear(); if (cfg.Get("interface", "auto") == "auto") Log("有线网需选择并保存网卡；无线需匹配校园 SSID。"); }
-                SaveSettings();
+                var draft = cfg.Snapshot();
+                draft.Set("auto.enabled", chkAuto.Checked);
+                if (chkAuto.Checked) draft.Set("auto.manualHold", false);
+                if (!CommitSettings(draft)) return;
+                autoRevision++;
                 ApplyAutoMode(false);
+                if (chkAuto.Checked) QueueRecovery(1);
+                else retryAt = 0;
             };
 
-            numInterval.Minimum = 1;
-            numInterval.Maximum = 1440;
-            numInterval.Value = 5;
+            numInterval.Minimum = 30;
+            numInterval.Maximum = 86400;
+            numInterval.Value = 300;
             numInterval.Width = 82;
             numInterval.Font = new Font(Font.FontFamily, 9F);
             numInterval.BorderStyle = BorderStyle.FixedSingle;
-            numInterval.ValueChanged += delegate { if (!loading) { cfg.Set("watch.intervalSec", (int)numInterval.Value * 60); SaveSettings(); ApplyAutoMode(false); } };
+            numInterval.ValueChanged += delegate {
+                if (loading) return;
+                var draft = cfg.Snapshot();
+                draft.Set("watch.intervalSec", (int)numInterval.Value);
+                if (CommitSettings(draft)) ApplyAutoMode(true);
+            };
 
             chkStartup.Text = "随 Windows 启动";
             StyleCheckBox(chkStartup);
@@ -326,8 +345,11 @@ namespace CampusAuth
             chkHotspot.CheckedChanged += delegate
             {
                 if (loading) return;
-                cfg.Set("hotspot.auto", chkHotspot.Checked);
-                SaveSettings();
+                var draft = cfg.Snapshot();
+                draft.Set("hotspot.auto",chkHotspot.Checked);
+                if (!CommitSettings(draft)) return;
+                hotspotVersion++;
+                hotspotStarted = null;
                 if (chkHotspot.Checked) EnsureHotspot();
             };
 
@@ -622,7 +644,7 @@ namespace CampusAuth
             autoBody.Controls.Add(MakeLabel("检查间隔", 0, 43, 80, 24, true));
             numInterval.Location = new Point(88, 40);
             autoBody.Controls.Add(numInterval);
-            autoBody.Controls.Add(MakeLabel("分钟检查一次", 180, 44, 120, 22));
+            autoBody.Controls.Add(MakeLabel("秒检查一次", 180, 44, 120, 22));
             chkStartup.Location = new Point(0, 94);
             autoBody.Controls.Add(chkStartup);
             chkHotspot.Location = new Point(0, 140);
@@ -667,7 +689,7 @@ namespace CampusAuth
             var grid = CreatePageGrid(page, new[] { 238, 180 });
 
             Panel configBody;
-            CreateCard(grid, 0, 0, 2, "认证参数", "保存本机使用的门户、账号与网卡信息", out configBody);
+            CreateCard(grid, 0, 0, 2, "认证参数", "密码留空保留原值，删除请使用专用按钮", out configBody);
             Label hostLabel = AddField(configBody, "门户地址", txtHost, 0, 0, 400);
             Label acLabel = AddField(configBody, "AC 地址", txtAc, 420, 0, 400);
             Label accountLabel = AddField(configBody, "账号", txtAccount, 0, 42, 400);
@@ -676,6 +698,14 @@ namespace CampusAuth
             btnSave.Size = new Size(116, 30);
             btnSave.Anchor = AnchorStyles.Top | AnchorStyles.Left;
             configBody.Controls.Add(btnSave);
+            var forget = new Button { Text = "删除已存密码", Size = new Size(125,30) };
+            forget.Click += delegate {
+                if (busy || MessageBox.Show(this,"删除已保存的密码？之后需重新输入。","删除密码",MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+                var draft = cfg.Snapshot();
+                SettingsService.Forget(draft);
+                if (CommitSettings(draft)) { txtPassword.Clear(); Log("已删除本地保存的密码"); }
+            };
+            configBody.Controls.Add(forget);
             Action layoutSettings = delegate
             {
                 int gap = 18;
@@ -686,6 +716,7 @@ namespace CampusAuth
                 LayoutField(accountLabel, txtAccount, 0, 42, columnWidth);
                 LayoutField(carrierLabel, txtCarrier, secondColumn, 42, columnWidth);
                 LayoutField(passwordLabel, txtPassword, 0, 84, columnWidth);
+                forget.Location = new Point(secondColumn,83);
                 btnSave.Location = new Point(Math.Max(0, configBody.ClientSize.Width - 116), 83);
             };
             configBody.Resize += delegate { layoutSettings(); };
@@ -740,7 +771,12 @@ namespace CampusAuth
             try
             {
                 var fi = new FileInfo(logPath);
-                if (fi.Exists && fi.Length > 512 * 1024) File.Delete(logPath);
+                if (fi.Exists && fi.Length > 512 * 1024)
+                {
+                    string previous = logPath + ".1.log";
+                    if (File.Exists(previous)) File.Delete(previous);
+                    File.Move(logPath, previous);
+                }
                 File.AppendAllText(logPath, DateTime.Now.ToString("yyyy-MM-dd ") + line + Environment.NewLine, Encoding.UTF8);
             }
             catch { }
@@ -764,20 +800,29 @@ namespace CampusAuth
             finally { if (!IsDisposed && IsHandleCreated) SetBusy(false, null); }
         }
 
-        void SaveSettings()
+        bool CommitSettings(Cfg draft)
         {
-            if (!cfg.CanSave)
+            if (SettingsService.Commit(ref cfg, draft)) return true;
+            Log("保存失败，已恢复上次保存的自动化设置。请检查配置与目录权限。");
+            loading = true;
+            try
             {
-                Log("配置文件无效，已拒绝保存，原文件未修改。请先修复 config.json 并重新启动。");
-                return;
+                chkAuto.Checked = cfg.GetBool("auto.enabled",false);
+                chkHotspot.Checked = cfg.GetBool("hotspot.auto",false);
+                chkSched.Checked = cfg.GetBool("schedule.enabled",false);
+                numInterval.Value = cfg.GetInt("watch.intervalSec",300);
+                lstTimes.Items.Clear();
+                foreach (string time in cfg.GetList("schedule.times")) lstTimes.Items.Add(time);
             }
-            if(!cfg.Save()) Log("配置写入失败，未保存；请检查目录写入权限");
+            finally { loading=false; }
+            return false;
         }
 
 
         void SetBusy(bool b, string what)
         {
             busy = b;
+            cmbAdapter.Enabled = btnSave.Enabled = !b;
             btnLogin.Enabled = !b;
             btnAuthenticate.Enabled = !b;
             btnRefresh.Enabled = !b;
@@ -798,9 +843,8 @@ namespace CampusAuth
             txtAc.Text = cfg.Get("portal.acIp", "");
             txtAccount.Text = cfg.Get("account", "");
             txtCarrier.Text = cfg.Get("carrier", "");
-            string pwd = Portal.DecryptPassword(cfg);
-            if (pwd.Length > 0) txtPassword.Text = pwd;
-            numInterval.Value = Math.Max(1, Math.Min(1440, cfg.GetInt("watch.intervalSec", 300) / 60));
+            txtPassword.Clear();
+            numInterval.Value = cfg.GetInt("watch.intervalSec",300);
             chkAuto.Checked = cfg.GetBool("auto.enabled", false);
             chkStartup.Checked = StartupExists();
             chkHotspot.Checked = cfg.GetBool("hotspot.auto", false);
@@ -845,7 +889,7 @@ namespace CampusAuth
                 Log("密码加密失败，原配置未改变；请重试");
                 return;
             }
-            draft.Set("watch.intervalSec",(int)numInterval.Value*60);
+            draft.Set("watch.intervalSec",(int)numInterval.Value);
             draft.Set("auto.enabled",chkAuto.Checked);
             draft.Set("auto.startWithWindows",chkStartup.Checked);
             draft.Set("hotspot.auto",chkHotspot.Checked);
@@ -859,248 +903,11 @@ namespace CampusAuth
                 return;
             }
             cfg=draft;
-            modernOutages.Clear();
+            preferredName = SelectedAdapter() == null ? null : SelectedAdapter().Name;
+            txtPassword.Clear();
+            attempts.ClearUnsubmitted();
+            retryAt = 0;
             Log("配置已保存");
-        }
-
-        // ---------- 自动保活 ----------
-
-        void ApplyAutoMode(bool quiet)
-        {
-            if (chkAuto.Checked)
-            {
-                if ((int)numInterval.Value < 1) numInterval.Value = 1;
-                tmrAuto.Interval = (int)numInterval.Value * 60 * 1000;
-                tmrAuto.Start();
-                if (!quiet) Log("已开启自动保活，每 " + numInterval.Value + " 分钟检查一次");
-            }
-            else
-            {
-                tmrAuto.Stop();
-                if (!quiet) Log("已关闭自动保活");
-            }
-        }
-
-        readonly HashSet<string> modernOutages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        internal static bool HoldAutomaticAuthentication(Cfg cfg, bool userRequested)
-        {
-            return !userRequested && cfg.GetBool("auto.manualHold",false);
-        }
-
-        void ModernAutoTick(Adapter a, bool userRequested = false)
-        {
-            if (busy) return;
-            if (a == null) { if(userRequested) Log("没有可用网卡"); return; }
-            Cfg snapshot = cfg.Snapshot();
-            if (!snapshot.CanSave)
-            {
-                if (userRequested) Log("配置文件无效，已停止自动认证；请先修复 config.json。");
-                return;
-            }
-            if (HoldAutomaticAuthentication(snapshot,userRequested)) { RefreshStatus(); return; }
-            string id = a.Id ?? a.Name;
-            if(userRequested) modernOutages.Remove(id);
-            bool used = modernOutages.Contains(id);
-            RunWork(userRequested ? "正在检测并尝试校园网认证…" : null, token =>
-            {
-                var st = Portal.GetState(snapshot, a, token);
-                string note = null;
-                bool attempted = false;
-                bool allowed = Portal.AllowedCampusAdapter(snapshot, a, token);
-                if (Portal.CanAutoAttempt(st, used) && allowed)
-                {
-                    attempted = true;
-                    bool ready;
-                    note = Portal.ModernLogin(snapshot, a, out ready, true, token);
-                    st = Portal.GetState(snapshot, a, token);
-                }
-                else if (userRequested && !allowed) note = "请选择并保存校园网卡，或先连接配置中的校园 Wi-Fi。";
-                return Tuple.Create(st, note, attempted);
-            }, value =>
-            {
-                var st = value.Item1;
-                bool up = Portal.CanShareHotspot(st);
-                if (up) modernOutages.Remove(id);
-                else if (value.Item3) modernOutages.Add(id);
-                if (value.Item2 != null) Log(value.Item2);
-                ApplyState(st, a);
-                UpdateHotspot(a, up && chkHotspot.Checked);
-            });
-        }
-
-        void AutoTick()
-        {
-            ModernAutoTick(SelectedAdapter());
-        }
-
-        // ---------- 定时连接 ----------
-
-        List<string> TimesList()
-        {
-            var l = new List<string>();
-            foreach (object o in lstTimes.Items) l.Add(Convert.ToString(o));
-            return l;
-        }
-
-        void AddTime()
-        {
-            string t = txtTime.Text.Trim();
-            if (!Regex.IsMatch(t, @"^([01]\d|2[0-3]):[0-5]\d$"))
-            {
-                Log("时间格式不对，应为 HH:mm，例如 07:00");
-                return;
-            }
-            if (!lstTimes.Items.Contains(t))
-            {
-                lstTimes.Items.Add(t);
-                lstTimes.Items[lstTimes.Items.Count - 1] = t;
-            }
-            ApplySchedule(true);
-            Log("已添加定时连接：" + t);
-        }
-
-        void DelTime()
-        {
-            if (lstTimes.SelectedIndex < 0) { Log("先在列表里选中要删除的时间点"); return; }
-            string t = Convert.ToString(lstTimes.SelectedItem);
-            lstTimes.Items.RemoveAt(lstTimes.SelectedIndex);
-            ApplySchedule(true);
-            Log("已删除定时连接：" + t);
-        }
-
-        void ApplySchedule(bool save)
-        {
-            tmrSched.Interval = 20000;
-            if (chkSched.Checked) tmrSched.Start(); else tmrSched.Stop();
-
-            if (!save) return;
-            cfg.SetList("schedule.times", TimesList());
-            cfg.Set("schedule.enabled", chkSched.Checked);
-            SaveSettings();
-        }
-
-        public static string ScheduleKey(DateTime now,List<string> times,string last,bool busy)
-        {
-            if (busy) return null;
-            string minute=now.ToString("HH:mm",CultureInfo.InvariantCulture);
-            string key=now.ToString("yyyy-MM-dd HH:mm",CultureInfo.InvariantCulture);
-            return times.Contains(minute) && key!=last ? key : null;
-        }
-
-        void ScheduleTick()
-        {
-            if(!chkSched.Checked) return;
-            string key=ScheduleKey(DateTime.Now,TimesList(),lastFireKey,busy);
-            if(key==null) return;
-            lastFireKey=key;
-            FireScheduled();
-        }
-
-        void FireScheduled() { ModernAutoTick(SelectedAdapter()); }
-
-        // ---------- 开机自启 ----------
-
-        string StartupLink()
-        {
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "CampusAuth.lnk");
-        }
-
-        bool StartupExists()
-        {
-            try { return File.Exists(StartupLink()); } catch { return false; }
-        }
-
-        void ApplyStartup(bool on)
-        {
-            try
-            {
-                string link = StartupLink();
-                if (on)
-                {
-                    Type t = Type.GetTypeFromProgID("WScript.Shell");
-                    if (t == null) { Log("无法创建快捷方式：WScript.Shell 不可用"); chkStartup.Checked = false; return; }
-                    object sh = Activator.CreateInstance(t);
-                    object sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod,
-                        null, sh, new object[] { link });
-                    Type sct = sc.GetType();
-                    sct.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc,
-                        new object[] { Application.ExecutablePath });
-                    sct.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc,
-                        new object[] { Application.StartupPath });
-                    sct.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc,
-                        new object[] { "NCWU 校园网自动认证" });
-                    sct.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
-                    Log("已加入开机自启");
-                }
-                else
-                {
-                    if (File.Exists(link)) File.Delete(link);
-                    Log("已取消开机自启");
-                }
-                cfg.Set("auto.startWithWindows", on);
-                SaveSettings();
-            }
-            catch (Exception ex)
-            {
-                Log("开机自启设置失败：" + ex.Message);
-            }
-        }
-
-        // ---------- 移动热点 ----------
-
-        string lastHotspotState = "";
-        bool hotspotBusy;
-
-        void EnsureHotspot()
-        {
-            UpdateHotspot(SelectedAdapter(), true);
-        }
-
-        async void UpdateHotspot(Adapter a, bool start)
-        {
-            if (a == null || hotspotBusy || IsDisposed || !IsHandleCreated || lifetime.IsCancellationRequested || !cfg.CanSave || !Portal.SupportsPortal(cfg)) return;
-            string script = Path.Combine(Application.StartupPath,"hotspot.ps1");
-            if(!File.Exists(script)) return;
-            Cfg snapshot = cfg.Snapshot();
-            hotspotBusy = true;
-            try
-            {
-                CancellationToken token = lifetime.Token;
-                var answer = await Task.Run(delegate
-                {
-                    if (!Portal.AllowedCampusAdapter(snapshot, a, token))
-                        return new Portal.ChildResult { Exit = -5, StdOut = "", StdErr = "" };
-                    if (start && !Portal.CanShareHotspot(Portal.GetState(snapshot, a, token)))
-                        return new Portal.ChildResult { Exit = -5, StdOut = "", StdErr = "" };
-                    string ps = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
-                    return RunTool(ps, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script +
-                        "\" -Action " + (start ? "on" : "status") + " -InterfaceIndex " + a.Index.ToString(CultureInfo.InvariantCulture), token);
-                }, token);
-                if (answer == null || IsDisposed || !IsHandleCreated || answer.Exit == -4) return;
-                if (answer.Exit == -5)
-                {
-                    Log("校园网认证状态未确认，已拒绝开启移动热点。");
-                    return;
-                }
-                var m = answer.Exit < 0 ? Match.Empty :
-                    Regex.Match(answer.StdOut ?? "", @"(?m)^STATE=([A-Za-z]+) RESULT=([A-Za-z_]+)\s*$");
-                string state=m.Success?m.Groups[1].Value:"Unknown";
-                string result = m.Success ? m.Groups[2].Value :
-                    (answer.Exit == -1 ? "TIMEOUT" : answer.Exit == -2 ? "OUTPUT_LIMIT" : answer.Exit == -3 ? "READ_ERROR" : "UNAVAILABLE");
-                if(state=="On" && (lastHotspotState!="On" || result=="STARTED")) Log("Windows 移动热点：已开启");
-                else if(state=="Off" && lastHotspotState!="Off") Log("Windows 移动热点：未开启");
-                else if(state=="Unknown" && lastHotspotState!="Unknown") Log("无法读取 Windows 热点状态");
-                if(start && state!="On" && result!="READ_ONLY") Log("Windows 尚未确认热点开启：" + result);
-                lastHotspotState=state;
-            }
-            catch(Exception error) { if (!IsDisposed && IsHandleCreated) Log("热点检查失败：" + error.GetType().Name); }
-            finally {hotspotBusy=false;}
-        }
-
-        internal static Portal.ChildResult RunTool(string exe, string arguments, CancellationToken cancellationToken = default(CancellationToken))
-        {
-            return Portal.RunChild(exe, arguments, 22000, cancellationToken);
         }
 
         // ---------- 网卡 / 状态 ----------
@@ -1108,15 +915,28 @@ namespace CampusAuth
         bool rebuildingAdapters;
         string lastReportedNetwork = "";
 
-        public void RefreshAdapters()
+        void ApplyAdapters(List<Adapter> current)
         {
-            string preferred=SelectedAdapter()==null?cfg.Get("interface","auto"):SelectedAdapter().Name;
-            adapters=Portal.GetAdapters();
+            string preferred = preferredName ?? cfg.Get("interface","auto");
+            List<Adapter> previous = adapters;
+            adapters = current;
+            int next = RecoveryPolicy.Select(adapters, preferred, preferredName != null, cfg.GetBool("auto.preferWireless",false));
+            if (previous.Count == adapters.Count && cmbAdapter.SelectedIndex == next)
+            {
+                bool same = true;
+                for (int i=0; i<previous.Count; i++)
+                    if (!RecoveryPolicy.Same(previous[i], adapters[i])) { same = false; break; }
+                if (same) return;
+            }
+            generation++;
+            if (!RecoveryPolicy.Same(hotspotStarted, next < 0 ? null : adapters[next])) hotspotStarted = null;
+            attempts.Observe(adapters);
+            if (next<0 || attempts.Get(adapters[next])==null) retryAt=0;
             rebuildingAdapters=true;
             try {
                 cmbAdapter.Items.Clear();
                 foreach(var a in adapters) cmbAdapter.Items.Add(a);
-                cmbAdapter.SelectedIndex=Portal.PreferredIndex(adapters,preferred);
+                cmbAdapter.SelectedIndex=next;
             }
             finally { rebuildingAdapters=false; }
         }
@@ -1130,16 +950,19 @@ namespace CampusAuth
             {
                 lblStatus.Text = "未找到网卡";
                 lblStatus.ForeColor = TextMuted;
-                lblDetail.Text="请确认已连接校园网";
+                lblDetail.Text=preferredName!=null ? "所选网卡已断开，请重新选择或从托盘恢复自动选择" : "请确认已连接校园网";
                 return;
             }
+            int version = generation;
             Cfg snapshot=cfg.Snapshot();
             RunWork(null, token => Portal.GetState(snapshot, a, token), st =>
             {
+                if (version != generation) return;
+                if (Portal.CanShareHotspot(st)) attempts.Remove(a.Id ?? a.Name);
                 ApplyState(st,a);
                 if (snapshot.Get("interface","auto")=="auto" && !a.Wireless)
                     lblDetail.Text += " · 请保存目标网卡";
-                UpdateHotspot(a,false);
+                if (chkHotspot.Checked) UpdateHotspot(a,false);
             });
         }
 
@@ -1174,6 +997,7 @@ namespace CampusAuth
             if(lastReportedNetwork!=displayKey)
             {
                 lastReportedNetwork=displayKey;
+                PublishState(st.State);
                 Log("状态：" + st.State + "（" + st.Detail + "）");
             }
         }
@@ -1186,8 +1010,10 @@ namespace CampusAuth
             if(a==null){Log("没有可用网卡");return;}
             const string host=Portal.DefaultHost;
             if(!Portal.SupportsPortal(cfg)){Log("此工具没有适配该门户，请使用学校提供的浏览器入口。");return;}
+            int version = generation;
             RunWork("正在找当前网卡的校园认证页…", token => Portal.CampusRedirect(host, a, token), landing =>
             {
+                if (version != generation) return;
                 if(String.IsNullOrEmpty(landing)){Log("未找到当前网卡的真实登录跳转，没有提交凭据");return;}
                 var info=new System.Diagnostics.ProcessStartInfo(landing);
                 info.UseShellExecute=true;

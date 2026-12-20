@@ -825,9 +825,10 @@ namespace CampusAuth
         }
 
         public static string ModernLogin(Cfg cfg, Adapter a, out bool verified, bool submit,
-                                         CancellationToken cancellationToken = default(CancellationToken))
+            CancellationToken cancellationToken = default(CancellationToken), LoginProgress progress = null)
         {
             verified = false;
+            progress = progress ?? new LoginProgress();
             const string host = DefaultHost;
             const string baseUrl = "http://10.1.1.10:801/eportal/";
             cancellationToken.ThrowIfCancellationRequested();
@@ -837,9 +838,10 @@ namespace CampusAuth
                 return "学校旧版门户使用 HTTP，默认禁止明文提交密码；确认网络可信后，可在配置中明确启用风险选项。";
             string landing = CampusRedirect(host, a, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            if (landing == null) return "未检测到需认证的校园网络，未提交";
+            if (landing == null) return progress.Transient();
             var page = Http(landing, "GET", null, a.Ip, 4500, false, null, cancellationToken);
-            if (!page.Ok || page.Code != 200 || BrowserLoginEndpoint(page.Body, host) == null)
+            if (!page.Ok || page.Code >= 500) return progress.Transient();
+            if (page.Code != 200 || BrowserLoginEndpoint(page.Body, host) == null)
                 return "未确认学校认证页版本，请用浏览器";
             var uri = new Uri(landing);
             string controller = QueryValue(uri, "wlanacip");
@@ -865,8 +867,10 @@ namespace CampusAuth
                 Convert.ToBase64String(Encoding.UTF8.GetBytes(a.Ip)), "wlan_user_ipv6", "", "wlan_user_ssid", "",
                 "wlan_user_areaid", "", "wlan_ac_ip", Convert.ToBase64String(Encoding.UTF8.GetBytes(controller)),
                 "wlan_ap_mac", "", "gw_id", "", "callback", "campus_cb");
-            var response = BrowserJson(Http(baseUrl + "portal/page/loadConfig?" + configQuery, "GET", null,
-                a.Ip, 5000, false, landing, cancellationToken));
+            var configReply = Http(baseUrl + "portal/page/loadConfig?" + configQuery, "GET", null,
+                a.Ip, 5000, false, landing, cancellationToken);
+            if (!configReply.Ok || configReply.Code >= 500) return progress.Transient();
+            var response = BrowserJson(configReply);
             object d;
             if (response == null || !response.TryGetValue("data", out d)) return "无法读取认证配置，请用浏览器";
             var data = d as Dictionary<string, object>;
@@ -878,12 +882,13 @@ namespace CampusAuth
                 return "认证方式需要浏览器确认，未提交";
             var template = Http(baseUrl + "extern/" + program + "/" + index + "/pc.js", "GET", null,
                 a.Ip, 5000, false, landing, cancellationToken);
-            if (!template.Ok || template.Code != 200 || !AllowsAutomaticTemplate(template.Body, carrier))
+            if (!template.Ok || template.Code >= 500) return progress.Transient();
+            if (template.Code != 200 || !AllowsAutomaticTemplate(template.Body, carrier))
                 return "认证页含额外验证或不支持的表单结构，请用浏览器";
             if (!submit) return "已验证网页配置和表单，未提交";
             cancellationToken.ThrowIfCancellationRequested();
             if (!AllowedCampusAdapter(cfg, a, cancellationToken) || CampusRedirect(host, a, cancellationToken) == null)
-                return "网络状态已变，未提交";
+                return progress.Transient();
             cancellationToken.ThrowIfCancellationRequested();
             string password = DecryptPassword(cfg);
             if (String.IsNullOrEmpty(password)) return "未保存 DPAPI 加密密码，请重新输入并保存";
@@ -892,6 +897,9 @@ namespace CampusAuth
                 "wlan_user_ip", a.Ip, "wlan_user_ipv6", "", "wlan_user_mac", mac, "wlan_ac_ip", controller,
                 "wlan_ac_name", acName, "jsVersion", "4.2", "terminal_type", "1", "lang", "zh-cn",
                 "callback", "campus_cb");
+            cancellationToken.ThrowIfCancellationRequested();
+            if (progress.Current != null && !progress.Current()) return progress.Transient();
+            progress.Submitted = true;
             var reply = BrowserJson(Http(baseUrl + "portal/login?" + qs, "GET", null, a.Ip, 10000,
                 false, landing, cancellationToken));
             string accepted = RecordValue(reply, "result");
@@ -903,8 +911,9 @@ namespace CampusAuth
                     : "门户未确认登录，请用浏览器";
             }
             if (cancellationToken.WaitHandle.WaitOne(1200)) cancellationToken.ThrowIfCancellationRequested();
-            verified = CampusRedirect(host, a, cancellationToken) == null && CheckPublic(a, cancellationToken);
-            return verified ? "新版登录成功，校园网外网已验证" : "门户返回成功，但该网卡的外网未通过验证";
+            progress.VerifiedState = GetState(cfg, a, cancellationToken);
+            verified = CanShareHotspot(progress.VerifiedState);
+            return verified ? "新版登录成功，校园网外网已验证" : "门户返回成功，但尚未确认校园认证及外网状态";
         }
 
         public static bool CanAutoAttempt(PortalState st, bool alreadyAttempted)
