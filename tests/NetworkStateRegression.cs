@@ -10,6 +10,28 @@ namespace CampusAuth
         {
             try
             {
+                if (!Portal.ValidPublicResponse("HTTP/1.1 200 OK\r") ||
+                    Portal.ValidPublicResponse("HTTP/1.1 302 Found") || Portal.ValidPublicResponse("HTTP/1.1 503 Error"))
+                    throw new Exception("unexpected HTTPS status handling");
+                var ok = new PortalState { State = "online" };
+                var limited = new PortalState { State = "limited" };
+                var captive = new PortalState { State = "offline", CaptiveRedirect = true };
+                var sequence = new[] { limited, ok, limited, ok, ok };
+                int count = 0;
+                var card = new Adapter { Id = "a", Ip = "10.0.0.2" };
+                var attempt = new LoginProgress { Submitted = true, SubmittedOn = card };
+                if (Portal.VerifyRelease(() => sequence[count++], ms => {}, attempt) != ok || count != 5)
+                    throw new Exception("unstable release must wait for consecutive successes");
+                Portal.VerifyRelease(() => limited, ms => {}, attempt);
+                if (attempt.ReleaseRetry) throw new Exception("limited must not resubmit");
+                Portal.VerifyRelease(() => captive, ms => {}, attempt);
+                if (attempt.Backoff(100) != 30 || attempt.CanRetryRelease(30099, card) ||
+                    !attempt.CanRetryRelease(30100, card) || attempt.CanRetryRelease(30100, new Adapter { Id = "b" }))
+                    throw new Exception("release retry must respect delay and adapter");
+                attempt.SecondAttempt = true;
+                Portal.VerifyRelease(() => captive, ms => {}, attempt);
+                if (attempt.ReleaseRetry) throw new Exception("only one retry allowed");
+
                 var start = new ManualResetEvent(false);
                 var state = Portal.CollectNetworkState(
                     token => { if (!start.WaitOne(1000)) throw new Exception("redirect probe was not parallel"); return null; },

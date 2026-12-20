@@ -54,7 +54,8 @@ namespace CampusAuth
             LoginProgress prior;
             prior = attempts.Get(a);
             string pending = snapshot.Get("schedule.pending","");
-            bool used = !userRequested && (pending.Length>0 || (prior != null && !prior.CanCheck(clock.ElapsedMilliseconds)));
+            bool retryRelease = prior != null && prior.CanRetryRelease(clock.ElapsedMilliseconds, a);
+            bool used = !userRequested && (pending.Length>0 || (prior != null && !retryRelease && !prior.CanCheck(clock.ElapsedMilliseconds)));
             int version = generation;
             int revision = scheduleKey == null ? autoRevision : scheduleRevision;
             Func<bool> active = () => userRequested ||
@@ -69,6 +70,7 @@ namespace CampusAuth
                     if (Portal.AllowedCampusAdapter(snapshot, a, token))
                     {
                         progress = new LoginProgress {
+                            SubmittedOn = a, SecondAttempt = !userRequested && (retryRelease || (prior != null && prior.SecondAttempt)),
                             Failures = prior == null ? 0 : prior.Failures,
                             Current = () => Portal.GetAdapters().Exists(x => RecoveryPolicy.Same(a,x)) &&
                                 version == generation && active() &&
@@ -124,7 +126,8 @@ namespace CampusAuth
                 }
                 else if (st.State == "unknown" || st.State == "offline") WaitForNetwork();
                 if (!up && !used && progress!=null && !progress.Retryable)
-                    Log(progress.Submitted ? "已发起认证，等待确认。自动重复提交已暂停。" : "请检查设置或使用浏览器，当前连接已暂停重试。");
+                    Log(progress.ReleaseRetry ? (chkAuto.Checked ? "仍被重定向，30 秒后复查，确认仍需登录时最多补认证一次。" : "仍被重定向，请稍后手动复查。") :
+                        progress.Submitted ? "已发起认证，等待确认。自动重复提交已暂停。" : "请检查设置或使用浏览器，当前连接已暂停重试。");
                 if (value.Item2 != null) Log(value.Item2);
                 ApplyState(st, a);
                 if (up && chkHotspot.Checked) UpdateHotspot(a, true, true);

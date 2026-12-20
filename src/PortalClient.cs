@@ -543,7 +543,19 @@ namespace CampusAuth
                         {
                             ssl.AuthenticateAsClient(host, null, System.Security.Authentication.SslProtocols.Tls12, false);
                             cancellationToken.ThrowIfCancellationRequested();
-                            return ssl.IsAuthenticated;
+                            if (!ssl.IsAuthenticated) return false;
+                            byte[] request = Encoding.ASCII.GetBytes("GET /dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE HTTP/1.1\r\nHost: " + host +
+                                "\r\nAccept: application/dns-message\r\nConnection: close\r\n\r\n");
+                            ssl.Write(request, 0, request.Length);
+                            byte[] line = new byte[256];
+                            for (int i = 0; i < line.Length; i++)
+                            {
+                                int value = ssl.ReadByte();
+                                if (value < 0) return false;
+                                if (value == 10) return ValidPublicResponse(Encoding.ASCII.GetString(line, 0, i));
+                                line[i] = (byte)value;
+                            }
+                            return false;
                         }
                     }
                 }
@@ -574,7 +586,8 @@ namespace CampusAuth
                             return true;
                         }
                         int other = 1 - first;
-                        if (probes[other].IsCompleted) return probes[other].Result;
+                        probes[other].Wait(token);
+                        return probes[other].Result;
                     }
                 }
                 catch (OperationCanceledException)
@@ -910,10 +923,41 @@ namespace CampusAuth
                     ? "门户未确认登录（代码 " + code + "），请用浏览器"
                     : "门户未确认登录，请用浏览器";
             }
-            if (cancellationToken.WaitHandle.WaitOne(1200)) cancellationToken.ThrowIfCancellationRequested();
-            progress.VerifiedState = GetState(cfg, a, cancellationToken);
+            progress.VerifiedState = VerifyRelease(
+                () => GetState(cfg, a, cancellationToken),
+                ms => { if (cancellationToken.WaitHandle.WaitOne(ms)) cancellationToken.ThrowIfCancellationRequested(); },
+                progress);
             verified = CanShareHotspot(progress.VerifiedState);
             return verified ? "新版登录成功，校园网外网已验证" : "门户返回成功，但尚未确认校园认证及外网状态";
+        }
+
+        // The fixed DoH request above asks for example.com A.
+        internal static bool ValidPublicResponse(string line)
+        {
+            return Regex.IsMatch(line, @"^HTTP/1\.[01] 200(?: |\r?$)");
+        }
+
+        internal static PortalState VerifyRelease(Func<PortalState> probe, Action<int> wait, LoginProgress progress)
+        {
+            int consecutive = 0, redirects = 0;
+            PortalState last = null;
+            foreach (int delay in new int[] { 1200, 2000, 4000, 6000, 8000 })
+            {
+                wait(consecutive == 1 ? 1500 : delay);
+                last = probe();
+                consecutive = CanShareHotspot(last) ? consecutive + 1 : 0;
+                if (consecutive == 2) return last;
+                redirects = CanAutoAttempt(last, false) ? redirects + 1 : 0;
+            }
+            if (consecutive == 1)
+            {
+                wait(1500);
+                last = probe();
+                if (CanShareHotspot(last)) return last;
+            }
+            progress.ReleaseRetry = redirects >= 2 && !progress.SecondAttempt;
+            last.Detail = "门户已接受登录，尚未确认稳定联网。" + last.Detail;
+            return last;
         }
 
         public static bool CanAutoAttempt(PortalState st, bool alreadyAttempted)
