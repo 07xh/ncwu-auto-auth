@@ -87,7 +87,7 @@ namespace CampusAuth
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
+            Application.Run(new MainForm(Array.IndexOf(args, "--tray") >= 0));
         }
     }
 }
