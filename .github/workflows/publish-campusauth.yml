@@ -1,0 +1,57 @@
+name: Publish CampusAuth
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-campusauth.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event.before == '268dbb2df75eb9617decef2ca22c9dfe59dcdf92')
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Compile and run all regressions
+        shell: powershell
+        run: .\scripts\build.ps1 -Test
+      - name: Package, verify draft and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tags = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/tags" --jq '.[].name')
+          $versions = @($tags | ForEach-Object { if ($_ -match '^v?(\d+\.\d+\.\d+)$') { [version]$Matches[1] } } | Sort-Object -Descending)
+          $tag = 'v1.0.0'
+          if ($versions.Count) { $v=$versions[0]; $tag="v$($v.Major).$($v.Minor+1).0" }
+          if ($tags -contains $tag) { throw 'Tag exists' }
+          $zip = "CampusAuth-$tag-windows.zip"
+          $files = @('CampusAuth.exe','hotspot.ps1','config.example.json','README.md')
+          Compress-Archive -LiteralPath $files -DestinationPath $zip
+          Expand-Archive $zip -DestinationPath check
+          foreach ($f in $files) {
+            if ((Get-FileHash $f).Hash -ne (Get-FileHash "check/$f").Hash) { throw "Bad file $f" }
+          }
+          $hash = (Get-FileHash $zip).Hash.ToLowerInvariant()
+          "$hash  $zip" | Set-Content SHA256SUMS.txt -Encoding ascii
+          Write-Host "PACKAGE $tag $zip $hash"
+          @"
+          ## Windows 校园网自动认证
+          - 开机延迟联网、休眠唤醒、网卡变化恢复，重试与定时调度分离。
+          - 托盘支持网卡优先级、暂停、通知和运行诊断。增加热点请求合并、配置回滚及密码删除。
+          - 通过 12 组 Windows 回归测试，真实校园网、热点硬件与长期运行仍待验证。
+
+          下载 $zip 并解压。升级前先退出旧程序并备份 config.json，保留原配置。已有自启用户请关闭再开启一次自启以更新托盘参数。首次使用复制 config.example.json 为 config.json。旧门户的 HTTP 明文提交默认关闭，请阅读 README。
+          
+          SHA256 $hash
+          "@ | Set-Content notes.md -Encoding utf8
+          gh release create $tag $zip SHA256SUMS.txt --target $env:GITHUB_SHA --title "CampusAuth $tag" --notes-file notes.md --draft
+          gh release download $tag --dir verify
+          if ((Get-FileHash "verify/$zip").Hash -ne $hash) { throw 'Download mismatch' }
+          gh release edit $tag --draft=false --latest
+          gh release view $tag --json url,isDraft,assets,tagName
