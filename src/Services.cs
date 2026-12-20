@@ -66,7 +66,11 @@ namespace CampusAuth
             }
         }
         public void Remove(string id) { records.Remove(id); }
-        public void Clear() { records.Clear(); }
+        public void ClearUnsubmitted()
+        {
+            foreach (string key in new List<string>(records.Keys))
+                if (!records[key].Item2.Submitted) records.Remove(key);
+        }
     }
 
     sealed class HotspotQueue
@@ -105,6 +109,16 @@ namespace CampusAuth
         void AddTrayCommands(ContextMenuStrip menu)
         {
             menu.Items.Add("检测连接",null,delegate { CheckNetwork(false,false); });
+            var priority = new ToolStripMenuItem("自动选择网卡");
+            var wired = priority.DropDownItems.Add("优先已保存的有线网卡",null,delegate { ChoosePriority(false); });
+            var wireless = priority.DropDownItems.Add("优先无线网卡",null,delegate { ChoosePriority(true); });
+            menu.Items.Add(priority);
+            menu.Opening += delegate {
+                priority.Enabled=!busy;
+                bool wifi=cfg.GetBool("auto.preferWireless",false);
+                ((ToolStripMenuItem)wired).Checked=preferredName==null && !wifi;
+                ((ToolStripMenuItem)wireless).Checked=preferredName==null && wifi;
+            };
             var pause = menu.Items.Add("暂停自动连接 30 分钟",null,delegate {
                 pauseUntil = Paused ? 0 : clock.ElapsedMilliseconds + 1800000;
                 autoRevision++; scheduleRevision++;
@@ -123,6 +137,17 @@ namespace CampusAuth
                 Log(report);
                 MessageBox.Show(report,"校园网运行诊断");
             });
+        }
+
+        void ChoosePriority(bool wifi)
+        {
+            if (busy) return;
+            var draft=cfg.Snapshot();
+            draft.Set("auto.preferWireless",wifi);
+            if (!CommitSettings(draft)) return;
+            preferredName=null;
+            generation++;
+            CheckNetwork(false,false);
         }
 
         void PublishState(string state)

@@ -55,6 +55,18 @@ namespace CampusAuth
             Check(RecoveryPolicy.Select(cards,"wifi",true)==1, "explicit selection");
             Check(RecoveryPolicy.Select(new List<Adapter>(),"missing",false)==-1, "boot without network");
             Check(RecoveryPolicy.Select(cards,"missing",true)==-1,"missing explicit adapter");
+            Check(RecoveryPolicy.Select(cards,"other",false,true)==1,"wifi priority");
+            Check(RecoveryPolicy.Select(cards,"other",true,true)==0,"manual selection wins");
+            int fires=0;
+            string previous="";
+            var start = new DateTime(2026,12,20);
+            var daily = new List<string>{"00:00","08:00","23:59"};
+            for (int tick=0;tick<3*24*180;tick++)
+            {
+                var due=RecoveryPolicy.Due(start.AddSeconds(20*tick),start,daily,previous);
+                if (due!=null) { previous=due; fires++; }
+            }
+            Check(fires==9,"72 simulated hours, three slots per day");
             var q = new HotspotQueue();
             q.Enqueue(a); q.Enqueue(a);
             Check(q.Take(a)==a && q.Take(a)==null,"merge concurrent hotspot requests");
@@ -66,6 +78,7 @@ namespace CampusAuth
             Check(manager.Get(a)==null,"disconnected before submit");
             manager.Put(a,new LoginProgress { Submitted=true });
             manager.Observe(new List<Adapter>());
+            manager.ClearUnsubmitted();
             Check(manager.Get(a).Submitted,"uncertain submission held");
             var path=System.IO.Path.GetTempFileName();
             try

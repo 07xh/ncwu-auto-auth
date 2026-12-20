@@ -297,7 +297,7 @@ namespace CampusAuth
 
             btnTest.Text = "检测连接";
             StyleButton(btnTest, false);
-            btnTest.Click += delegate { RefreshStatus(); };
+            btnTest.Click += delegate { CheckNetwork(false,false); };
 
             txtLog.Multiline = true;
             txtLog.ScrollBars = ScrollBars.Vertical;
@@ -905,7 +905,7 @@ namespace CampusAuth
             cfg=draft;
             preferredName = SelectedAdapter() == null ? null : SelectedAdapter().Name;
             txtPassword.Clear();
-            attempts.Clear();
+            attempts.ClearUnsubmitted();
             retryAt = 0;
             Log("配置已保存");
         }
@@ -920,7 +920,7 @@ namespace CampusAuth
             string preferred = preferredName ?? cfg.Get("interface","auto");
             List<Adapter> previous = adapters;
             adapters = current;
-            int next = RecoveryPolicy.Select(adapters, preferred, preferredName != null);
+            int next = RecoveryPolicy.Select(adapters, preferred, preferredName != null, cfg.GetBool("auto.preferWireless",false));
             if (previous.Count == adapters.Count && cmbAdapter.SelectedIndex == next)
             {
                 bool same = true;
@@ -929,8 +929,9 @@ namespace CampusAuth
                 if (same) return;
             }
             generation++;
-            hotspotStarted = null;
+            if (!RecoveryPolicy.Same(hotspotStarted, next < 0 ? null : adapters[next])) hotspotStarted = null;
             attempts.Observe(adapters);
+            if (next<0 || attempts.Get(adapters[next])==null) retryAt=0;
             rebuildingAdapters=true;
             try {
                 cmbAdapter.Items.Clear();
@@ -949,7 +950,7 @@ namespace CampusAuth
             {
                 lblStatus.Text = "未找到网卡";
                 lblStatus.ForeColor = TextMuted;
-                lblDetail.Text="请确认已连接校园网";
+                lblDetail.Text=preferredName!=null ? "所选网卡已断开，请重新选择或从托盘恢复自动选择" : "请确认已连接校园网";
                 return;
             }
             int version = generation;

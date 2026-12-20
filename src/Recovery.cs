@@ -56,8 +56,13 @@ namespace CampusAuth
             return null;
         }
 
-        public static int Select(List<Adapter> adapters, string preferred, bool explicitChoice)
+        public static int Select(List<Adapter> adapters, string preferred, bool explicitChoice, bool preferWireless = false)
         {
+            if (!explicitChoice && preferWireless)
+            {
+                int wifi = adapters.FindIndex(x => x.Wireless);
+                if (wifi >= 0) return wifi;
+            }
             int index = Portal.PreferredIndex(adapters, preferred);
             if (index < 0 || String.Equals(adapters[index].Name, preferred, StringComparison.OrdinalIgnoreCase)) return index;
             if (explicitChoice) return -1;

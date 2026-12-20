@@ -79,6 +79,7 @@ namespace CampusAuth
 
             var auto = Section(root, "auto");
             ValidateBoolean(auto, "enabled");
+            ValidateBoolean(auto, "preferWireless");
             ValidateBoolean(auto, "startWithWindows");
             ValidateBoolean(auto, "manualHold");
 
