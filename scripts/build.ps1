@@ -5,7 +5,7 @@ $fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (!(Test-Path -LiteralPath $fw)) { $fw = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 if (!(Test-Path -LiteralPath $fw)) { throw '.NET Framework C# compiler not found.' }
 $ref = @('/r:System.dll','/r:System.Core.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll','/r:System.Web.Extensions.dll','/r:System.Security.dll')
-$src = @('Config','PortalClient','MainForm','Recovery','Services','Connection','WindowsIntegration','Program' | ForEach-Object { Join-Path $root "src\$_.cs" })
+$src = @('Config','PortalClient','UiTheme','UiControls','MainForm','Recovery','Services','Connection','WindowsIntegration','Program' | ForEach-Object { Join-Path $root "src\$_.cs" })
 & $fw /nologo /codepage:65001 /target:winexe "/out:$root\CampusAuth.exe" @ref $src
 if($LASTEXITCODE){throw 'Application build failed'}
 if($Test) {

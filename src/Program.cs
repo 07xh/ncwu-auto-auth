@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 
@@ -9,6 +10,9 @@ namespace CampusAuth
 {
     static class Program
     {
+        [DllImport("user32.dll")]
+        static extern bool SetProcessDPIAware();
+
         static string CrashPath
         {
             get { return Path.Combine(Application.StartupPath, "crash.log"); }
@@ -16,16 +20,16 @@ namespace CampusAuth
 
         static string SafeError(Exception error)
         {
-            if(error==null) return "UnknownError";
-            var notes=new List<string>();
-            var trace=new System.Diagnostics.StackTrace(error,true);
-            for(int i=0;i<Math.Min(trace.FrameCount,12);i++)
+            if (error == null) return "UnknownError";
+            var notes = new List<string>();
+            var trace = new System.Diagnostics.StackTrace(error, true);
+            for (int i = 0; i < Math.Min(trace.FrameCount, 12); i++)
             {
-                var frame=trace.GetFrame(i);
-                var method=frame.GetMethod();
-                if(method!=null) notes.Add(method.DeclaringType+"."+method.Name+":"+frame.GetFileLineNumber());
+                var frame = trace.GetFrame(i);
+                var method = frame.GetMethod();
+                if (method != null) notes.Add(method.DeclaringType + "." + method.Name + ":" + frame.GetFileLineNumber());
             }
-            return error.GetType().Name+" "+String.Join(" > ",notes.ToArray());
+            return error.GetType().Name + " " + String.Join(" > ", notes.ToArray());
         }
 
         static void LogCrash(object ex)
@@ -42,13 +46,13 @@ namespace CampusAuth
         static void Main(string[] args)
         {
             bool owner, legacyOwner;
-            using (var mutex = new System.Threading.Mutex(true,@"Local\NCWU.CampusAuth",out owner))
+            using (var mutex = new System.Threading.Mutex(true, @"Local\NCWU.CampusAuth", out owner))
             {
-                if(!owner) return;
+                if (!owner) return;
                 // Prevent older releases from starting alongside the renamed app during upgrades.
-                using (var legacy = new System.Threading.Mutex(true,@"Local\NXWU.CampusAuth",out legacyOwner))
+                using (var legacy = new System.Threading.Mutex(true, @"Local\NXWU.CampusAuth", out legacyOwner))
                 {
-                    if(!legacyOwner) return;
+                    if (!legacyOwner) return;
                     RunOnce(args);
                 }
             }
@@ -85,6 +89,7 @@ namespace CampusAuth
 
         static void Run(string[] args)
         {
+            try { SetProcessDPIAware(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm(Array.IndexOf(args, "--tray") >= 0));
