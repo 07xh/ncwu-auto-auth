@@ -320,12 +320,17 @@ namespace CampusAuth
             EnsureUiAnim();
         }
 
+        static int S(int px) { return UiTheme.S(px); }
+        static float Sf(float px) { return UiTheme.Sf(px); }
+        static Size SizeS(int w, int h) { return UiTheme.SizeS(w, h); }
+        static Point PointS(int x, int y) { return UiTheme.PointS(x, y); }
+
         void PositionToast()
         {
             if (toast == null) return;
             int areaLeft = sidebarPanel == null ? 0 : sidebarPanel.Width;
-            int areaW = Math.Max(200, ClientSize.Width - areaLeft);
-            toast.Location = new Point(areaLeft + (areaW - toast.Width) / 2, 16);
+            int areaW = Math.Max(S(200), ClientSize.Width - areaLeft);
+            toast.Location = new Point(areaLeft + (areaW - toast.Width) / 2, S(16));
         }
 
         void BuildUi()
@@ -333,46 +338,46 @@ namespace CampusAuth
             SuspendLayout();
             DoubleBuffered = true;
             Text = "NCWU 校园网自动认证";
-            ClientSize = new Size(960, 672);
-            MinimumSize = new Size(860, 610);
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = SizeS(960, 672);
+            MinimumSize = SizeS(860, 610);
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.Sizable;
             MaximizeBox = true;
             BackColor = UiTheme.AppBg;
-            AutoScaleMode = AutoScaleMode.Font;
             Font = UiTheme.MakeFont(9F, FontStyle.Regular);
 
             var workArea = new Panel { Dock = DockStyle.Fill, BackColor = UiTheme.AppBg };
             Controls.Add(workArea);
 
-            sidebarPanel = new Panel { Dock = DockStyle.Left, Width = 216, BackColor = UiTheme.SidebarBg };
+            sidebarPanel = new Panel { Dock = DockStyle.Left, Width = S(224), BackColor = UiTheme.SidebarBg };
             sidebarPanel.Paint += delegate(object s, PaintEventArgs e)
             {
-                using (var pen = new Pen(UiTheme.CardBorder, 1f))
+                using (var pen = new Pen(UiTheme.CardBorder, Sf(1f)))
                     e.Graphics.DrawLine(pen, sidebarPanel.Width - 1, 0, sidebarPanel.Width - 1, sidebarPanel.Height);
             };
             Controls.Add(sidebarPanel);
 
-            var brandGlyph = new Panel { Location = new Point(18, 22), Size = new Size(34, 34), BackColor = UiTheme.SidebarBg };
+            var brandGlyph = new Panel { Location = PointS(18, 22), Size = SizeS(34, 34), BackColor = UiTheme.SidebarBg };
             brandGlyph.Paint += delegate(object s, PaintEventArgs e)
             {
                 UiTheme.UseQuality(e.Graphics);
-                using (var path = UiTheme.RoundRect(new RectangleF(0.5f, 0.5f, 32f, 32f), 9f))
+                using (var path = UiTheme.RoundRect(new RectangleF(0.5f, 0.5f, brandGlyph.Width - 2f, brandGlyph.Height - 2f), Sf(9f)))
                 using (var bg = new SolidBrush(Color.White))
-                using (var border = new Pen(UiTheme.CardBorder, 1f))
+                using (var border = new Pen(UiTheme.CardBorder, Sf(1f)))
                 {
                     e.Graphics.FillPath(bg, path);
                     e.Graphics.DrawPath(border, path);
                 }
-                UiTheme.DrawWifiGlyph(e.Graphics, new RectangleF(7f, 7f, 20f, 19f), UiTheme.Blue, 2.0f);
+                UiTheme.DrawWifiGlyph(e.Graphics, new RectangleF(Sf(7f), Sf(7f), Sf(20f), Sf(19f)), UiTheme.Blue, Sf(2.0f));
             };
             sidebarPanel.Controls.Add(brandGlyph);
 
             sidebarPanel.Controls.Add(new Label
             {
                 Text = "校园网络",
-                Location = new Point(62, 20),
-                Size = new Size(138, 20),
+                Location = PointS(62, 19),
+                Size = SizeS(146, 22),
                 ForeColor = UiTheme.Ink,
                 BackColor = UiTheme.SidebarBg,
                 Font = UiTheme.MakeFont(10.5F, FontStyle.Bold)
@@ -380,16 +385,16 @@ namespace CampusAuth
             sidebarPanel.Controls.Add(new Label
             {
                 Text = "华北水利水电大学",
-                Location = new Point(62, 41),
-                Size = new Size(138, 16),
+                Location = PointS(62, 41),
+                Size = SizeS(146, 18),
                 ForeColor = UiTheme.InkMuted,
                 BackColor = UiTheme.SidebarBg,
                 Font = UiTheme.MakeFont(8F, FontStyle.Regular)
             });
 
-            navOverview = new AppleNavButton { Text = "网络", IconKind = 0, Location = new Point(12, 82), Size = new Size(192, 36) };
-            navAutomation = new AppleNavButton { Text = "自动化", IconKind = 1, Location = new Point(12, 122), Size = new Size(192, 36) };
-            navSettings = new AppleNavButton { Text = "设置", IconKind = 2, Location = new Point(12, 162), Size = new Size(192, 36) };
+            navOverview = new AppleNavButton { Text = "网络", IconKind = 0, Location = PointS(12, 82), Size = SizeS(200, 36) };
+            navAutomation = new AppleNavButton { Text = "自动化", IconKind = 1, Location = PointS(12, 122), Size = SizeS(200, 36) };
+            navSettings = new AppleNavButton { Text = "设置", IconKind = 2, Location = PointS(12, 162), Size = SizeS(200, 36) };
             navOverview.Click += delegate { ShowPage(0); };
             navAutomation.Click += delegate { ShowPage(1); };
             navSettings.Click += delegate { ShowPage(2); };
@@ -397,9 +402,9 @@ namespace CampusAuth
             sidebarPanel.Controls.Add(navAutomation);
             sidebarPanel.Controls.Add(navSettings);
 
-            var trayCard = new GlassCard { CornerRadius = 12f, Size = new Size(192, 54), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
-            trayCard.Location = new Point(12, sidebarPanel.Height - 68);
-            trayDotPanel = new Panel { Location = new Point(12, 23), Size = new Size(8, 8), BackColor = UiTheme.CardBg };
+            var trayCard = new GlassCard { CornerRadius = 12f, Size = SizeS(200, 56), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+            trayCard.Location = new Point(S(12), sidebarPanel.Height - S(72));
+            trayDotPanel = new Panel { Location = PointS(12, 24), Size = SizeS(8, 8), BackColor = UiTheme.CardBg };
             trayDotPanel.Paint += delegate(object s, PaintEventArgs e)
             {
                 UiTheme.UseQuality(e.Graphics);
@@ -408,13 +413,13 @@ namespace CampusAuth
                 else if (currentNetState == "offline") dot = UiTheme.Red;
                 else if (currentNetState == "limited" || currentNetState == "internet_only") dot = UiTheme.Amber;
                 else if (currentNetState == "busy") dot = UiTheme.Blue;
-                using (var b = new SolidBrush(dot)) e.Graphics.FillEllipse(b, 0, 0, 7, 7);
+                using (var b = new SolidBrush(dot)) e.Graphics.FillEllipse(b, 0, 0, trayDotPanel.Width - 1, trayDotPanel.Height - 1);
             };
             lblTrayState = new Label
             {
                 Text = "等待检测",
-                Location = new Point(28, 10),
-                Size = new Size(154, 18),
+                Location = PointS(28, 10),
+                Size = SizeS(160, 19),
                 ForeColor = UiTheme.Ink,
                 BackColor = UiTheme.CardBg,
                 Font = UiTheme.MakeFont(8.5F, FontStyle.Bold),
@@ -423,8 +428,8 @@ namespace CampusAuth
             lblTraySub = new Label
             {
                 Text = "托盘静默运行中",
-                Location = new Point(28, 28),
-                Size = new Size(154, 18),
+                Location = PointS(28, 30),
+                Size = SizeS(160, 18),
                 ForeColor = UiTheme.InkMuted,
                 BackColor = UiTheme.CardBg,
                 Font = UiTheme.MakeFont(7.8F, FontStyle.Regular)
@@ -433,27 +438,27 @@ namespace CampusAuth
             trayCard.Controls.Add(lblTrayState);
             trayCard.Controls.Add(lblTraySub);
             sidebarPanel.Controls.Add(trayCard);
-            sidebarPanel.Resize += delegate { trayCard.Location = new Point(12, Math.Max(220, sidebarPanel.ClientSize.Height - 72)); };
+            sidebarPanel.Resize += delegate { trayCard.Location = new Point(S(12), Math.Max(S(220), sidebarPanel.ClientSize.Height - S(72))); };
 
-            var header = new Panel { Dock = DockStyle.Top, Height = 68, BackColor = UiTheme.AppBg };
+            var header = new Panel { Dock = DockStyle.Top, Height = S(68), BackColor = UiTheme.AppBg };
             lblPageTitle = new Label
             {
                 Text = "网络",
-                Location = new Point(28, 22),
-                Size = new Size(260, 32),
+                Location = PointS(28, 20),
+                Size = SizeS(260, 34),
                 ForeColor = UiTheme.Ink,
                 BackColor = UiTheme.AppBg,
                 Font = UiTheme.MakeFont(15.5F, FontStyle.Bold)
             };
             btnContext.Text = "暂停 30 分钟";
             btnContext.ButtonStyle = PillButtonStyle.Secondary;
-            btnContext.Size = new Size(122, 32);
+            btnContext.Size = SizeS(124, 32);
             btnContext.Click += ContextActionClick;
             header.Controls.Add(lblPageTitle);
             header.Controls.Add(btnContext);
             header.Resize += delegate
             {
-                btnContext.Location = new Point(Math.Max(28, header.ClientSize.Width - btnContext.Width - 28), 22);
+                btnContext.Location = new Point(Math.Max(S(28), header.ClientSize.Width - btnContext.Width - S(28)), S(20));
             };
             workArea.Controls.Add(header);
 
@@ -495,32 +500,32 @@ namespace CampusAuth
 
             btnRefresh.Text = "刷新";
             btnRefresh.ButtonStyle = PillButtonStyle.Quiet;
-            btnRefresh.Size = new Size(60, 32);
+            btnRefresh.Size = SizeS(62, 32);
             btnRefresh.Click += delegate { CheckNetwork(false, false); ShowToast("info", "正在刷新网卡"); };
 
             btnAuthenticate.Text = "立即认证";
             btnAuthenticate.ButtonStyle = PillButtonStyle.Primary;
-            btnAuthenticate.Size = new Size(98, 32);
+            btnAuthenticate.Size = SizeS(102, 32);
             btnAuthenticate.Click += delegate { CheckNetwork(true, false); };
 
             btnTest.Text = "检测";
             btnTest.ButtonStyle = PillButtonStyle.Secondary;
-            btnTest.Size = new Size(66, 32);
+            btnTest.Size = SizeS(68, 32);
             btnTest.Click += delegate { CheckNetwork(false, false); };
 
             btnLogin.Text = "打开认证页";
             btnLogin.ButtonStyle = PillButtonStyle.Quiet;
-            btnLogin.Size = new Size(92, 32);
+            btnLogin.Size = SizeS(96, 32);
             btnLogin.Click += delegate { OpenPortalInBrowser(); };
 
             btnGoAuto.Text = "调整";
             btnGoAuto.ButtonStyle = PillButtonStyle.Quiet;
-            btnGoAuto.Size = new Size(60, 30);
+            btnGoAuto.Size = SizeS(62, 30);
             btnGoAuto.Click += delegate { ShowPage(1); };
 
             btnCopyLog.Text = "复制";
             btnCopyLog.ButtonStyle = PillButtonStyle.Quiet;
-            btnCopyLog.Size = new Size(68, 28);
+            btnCopyLog.Size = SizeS(68, 28);
             btnCopyLog.Click += delegate
             {
                 string text = logView.ExportText();
@@ -536,7 +541,7 @@ namespace CampusAuth
 
             btnClearLog.Text = "清空";
             btnClearLog.ButtonStyle = PillButtonStyle.Quiet;
-            btnClearLog.Size = new Size(56, 28);
+            btnClearLog.Size = SizeS(58, 28);
             btnClearLog.Click += delegate { logView.ClearAll(); ShowToast("info", "已清空界面记录"); };
 
             logFilterBar.SelectedIndexChanged += delegate
@@ -565,7 +570,7 @@ namespace CampusAuth
             numInterval.Minimum = 30;
             numInterval.Maximum = 86400;
             numInterval.Value = 300;
-            numInterval.Size = new Size(88, 28);
+            numInterval.Size = SizeS(92, 28);
             numInterval.Font = UiTheme.MakeFont(9F, FontStyle.Regular);
             numInterval.BorderStyle = BorderStyle.FixedSingle;
             numInterval.ValueChanged += delegate
@@ -625,12 +630,12 @@ namespace CampusAuth
 
             btnAddTime.Text = "添加";
             btnAddTime.ButtonStyle = PillButtonStyle.Secondary;
-            btnAddTime.Size = new Size(68, 30);
+            btnAddTime.Size = SizeS(68, 30);
             btnAddTime.Click += delegate { AddTime(); };
 
             btnDelTime.Text = "删除所选";
             btnDelTime.ButtonStyle = PillButtonStyle.Quiet;
-            btnDelTime.Size = new Size(76, 30);
+            btnDelTime.Size = SizeS(84, 30);
             btnDelTime.Click += delegate { DelTime(); };
 
             txtHost.TextChanged += delegate { if (!loading) SyncDirty(); };
@@ -647,17 +652,17 @@ namespace CampusAuth
 
             btnSave.Text = "保存设置";
             btnSave.ButtonStyle = PillButtonStyle.Primary;
-            btnSave.Size = new Size(102, 32);
+            btnSave.Size = SizeS(106, 32);
             btnSave.Click += delegate { SaveConfigUi(); };
 
             btnSaveBar.Text = "保存";
             btnSaveBar.ButtonStyle = PillButtonStyle.Primary;
-            btnSaveBar.Size = new Size(74, 28);
+            btnSaveBar.Size = SizeS(74, 28);
             btnSaveBar.Click += delegate { SaveConfigUi(); };
 
             btnRevert.Text = "还原";
             btnRevert.ButtonStyle = PillButtonStyle.Quiet;
-            btnRevert.Size = new Size(60, 28);
+            btnRevert.Size = SizeS(62, 28);
             btnRevert.Click += delegate
             {
                 loading = true;
@@ -679,7 +684,7 @@ namespace CampusAuth
 
             btnForget.Text = "删除已存密码";
             btnForget.ButtonStyle = PillButtonStyle.DangerText;
-            btnForget.Size = new Size(110, 32);
+            btnForget.Size = SizeS(118, 32);
             btnForget.Click += delegate
             {
                 if (busy) return;
@@ -758,18 +763,18 @@ namespace CampusAuth
         Panel BuildOverviewPage()
         {
             var page = new Panel { BackColor = UiTheme.AppBg, AutoScroll = true };
-            var heroCard = new GlassCard { Location = new Point(28, 6), Size = new Size(680, 212) };
-            statusBadge.Location = new Point(20, 22);
+            var heroCard = new GlassCard { Location = PointS(28, 6), Size = SizeS(680, 214) };
+            statusBadge.Location = PointS(20, 22);
             lblStatus.Text = "正在读取网络状态…";
-            lblStatus.Location = new Point(78, 22);
-            lblStatus.Size = new Size(300, 24);
+            lblStatus.Location = PointS(78, 20);
+            lblStatus.Size = SizeS(300, 26);
             lblStatus.ForeColor = UiTheme.Ink;
             lblStatus.BackColor = UiTheme.CardBg;
             lblStatus.Font = UiTheme.MakeFont(12.5F, FontStyle.Bold);
             lblStatus.AutoEllipsis = true;
             lblDetail.Text = "选择要检测的校园网物理网卡";
-            lblDetail.Location = new Point(78, 48);
-            lblDetail.Size = new Size(320, 20);
+            lblDetail.Location = PointS(78, 48);
+            lblDetail.Size = SizeS(320, 22);
             lblDetail.ForeColor = UiTheme.InkSecondary;
             lblDetail.BackColor = UiTheme.CardBg;
             lblDetail.Font = UiTheme.MakeFont(8.8F, FontStyle.Regular);
@@ -781,19 +786,19 @@ namespace CampusAuth
             heroCard.Controls.Add(btnTest);
             heroCard.Controls.Add(btnLogin);
 
-            var sep1 = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = new Point(16, 86) };
+            var sep1 = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = PointS(16, 86) };
             heroCard.Controls.Add(sep1);
-            heroCard.Controls.Add(new Label { Text = "网络适配器", Location = new Point(20, 102), Size = new Size(160, 20), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
-            heroCard.Controls.Add(new Label { Text = "仅检测并认证当前选中的物理网卡", Location = new Point(20, 122), Size = new Size(240, 18), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.2F, FontStyle.Regular) });
+            heroCard.Controls.Add(new Label { Text = "网络适配器", Location = PointS(20, 100), Size = SizeS(180, 22), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
+            heroCard.Controls.Add(new Label { Text = "仅检测并认证当前选中的物理网卡", Location = PointS(20, 122), Size = SizeS(260, 20), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.2F, FontStyle.Regular) });
             heroCard.Controls.Add(cmbAdapter);
             heroCard.Controls.Add(btnRefresh);
 
-            var sep2 = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = new Point(16, 150) };
+            var sep2 = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = PointS(16, 152) };
             heroCard.Controls.Add(sep2);
-            heroCard.Controls.Add(new Label { Text = "当前策略", Location = new Point(20, 162), Size = new Size(120, 20), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
+            heroCard.Controls.Add(new Label { Text = "当前策略", Location = PointS(20, 162), Size = SizeS(140, 22), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
             lblPolicySummary.Text = "自动保活 · 定时连接 · 热点联动";
-            lblPolicySummary.Location = new Point(20, 182);
-            lblPolicySummary.Size = new Size(520, 18);
+            lblPolicySummary.Location = PointS(20, 184);
+            lblPolicySummary.Size = SizeS(520, 20);
             lblPolicySummary.ForeColor = UiTheme.InkMuted;
             lblPolicySummary.BackColor = UiTheme.CardBg;
             lblPolicySummary.Font = UiTheme.MakeFont(8.2F, FontStyle.Regular);
@@ -802,40 +807,41 @@ namespace CampusAuth
             heroCard.Controls.Add(btnGoAuto);
             page.Controls.Add(heroCard);
 
-            page.Controls.Add(new Label { Text = "运行记录", Location = new Point(32, 236), Size = new Size(160, 20), ForeColor = UiTheme.InkSecondary, BackColor = UiTheme.AppBg, Font = UiTheme.MakeFont(9F, FontStyle.Bold) });
-            var logCard = new GlassCard { Location = new Point(28, 260), Size = new Size(680, 290) };
-            logFilterBar.Location = new Point(16, 12);
-            logFilterBar.Size = new Size(216, 30);
+            var lblLogTitle = new Label { Text = "运行记录", Location = PointS(32, 236), Size = SizeS(160, 22), ForeColor = UiTheme.InkSecondary, BackColor = UiTheme.AppBg, Font = UiTheme.MakeFont(9F, FontStyle.Bold) };
+            page.Controls.Add(lblLogTitle);
+            var logCard = new GlassCard { Location = PointS(28, 262), Size = SizeS(680, 290) };
+            logFilterBar.Location = PointS(16, 12);
+            logFilterBar.Size = SizeS(224, 30);
             logCard.Controls.Add(logFilterBar);
             logCard.Controls.Add(btnCopyLog);
             logCard.Controls.Add(btnClearLog);
-            var logSep = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = new Point(0, 52) };
+            var logSep = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = PointS(0, 52) };
             logCard.Controls.Add(logSep);
-            logView.Location = new Point(1, 53);
-            logView.Size = new Size(678, 230);
+            logView.Location = new Point(1, S(53));
+            logView.Size = SizeS(678, 230);
             logCard.Controls.Add(logView);
             page.Controls.Add(logCard);
 
             Action layout = delegate
             {
-                int w = Math.Max(420, page.ClientSize.Width - 56);
-                heroCard.Width = w; sep1.Width = w - 32; sep2.Width = w - 32;
-                btnLogin.Location = new Point(w - 106, 26);
-                btnTest.Location = new Point(btnLogin.Left - 74, 26);
-                btnAuthenticate.Location = new Point(btnTest.Left - 106, 26);
-                lblStatus.Width = Math.Max(140, btnAuthenticate.Left - 90);
-                lblDetail.Width = Math.Max(160, btnAuthenticate.Left - 90);
-                btnRefresh.Location = new Point(w - 76, 106);
-                cmbAdapter.Width = Math.Min(320, Math.Max(180, w - 340));
-                cmbAdapter.Location = new Point(btnRefresh.Left - cmbAdapter.Width - 8, 109);
-                btnGoAuto.Location = new Point(w - 76, 166);
-                lblPolicySummary.Width = Math.Max(200, btnGoAuto.Left - 32);
+                int w = Math.Max(S(460), Math.Min(S(980), page.ClientSize.Width - S(56)));
+                heroCard.Width = w; sep1.Width = w - S(32); sep2.Width = w - S(32);
+                btnLogin.Location = new Point(w - btnLogin.Width - S(16), S(26));
+                btnTest.Location = new Point(btnLogin.Left - btnTest.Width - S(8), S(26));
+                btnAuthenticate.Location = new Point(btnTest.Left - btnAuthenticate.Width - S(8), S(26));
+                lblStatus.Width = Math.Max(S(140), btnAuthenticate.Left - S(90));
+                lblDetail.Width = Math.Max(S(160), btnAuthenticate.Left - S(90));
+                btnRefresh.Location = new Point(w - btnRefresh.Width - S(16), S(106));
+                cmbAdapter.Width = Math.Min(S(340), Math.Max(S(180), w - S(360)));
+                cmbAdapter.Location = new Point(btnRefresh.Left - cmbAdapter.Width - S(8), S(108));
+                btnGoAuto.Location = new Point(w - btnGoAuto.Width - S(16), S(168));
+                lblPolicySummary.Width = Math.Max(S(200), btnGoAuto.Left - S(32));
                 logCard.Width = w;
-                logCard.Height = Math.Max(180, page.ClientSize.Height - 284);
+                logCard.Height = Math.Max(S(180), page.ClientSize.Height - S(286));
                 logSep.Width = w;
-                btnClearLog.Location = new Point(w - 72, 13);
-                btnCopyLog.Location = new Point(btnClearLog.Left - 74, 13);
-                logView.Size = new Size(w - 2, Math.Max(100, logCard.Height - 60));
+                btnClearLog.Location = new Point(w - btnClearLog.Width - S(16), S(13));
+                btnCopyLog.Location = new Point(btnClearLog.Left - btnCopyLog.Width - S(6), S(13));
+                logView.Size = new Size(w - 2, Math.Max(S(100), logCard.Height - S(60)));
             };
             page.Resize += delegate { layout(); };
             layout();
@@ -845,7 +851,8 @@ namespace CampusAuth
         Panel BuildAutomationPage()
         {
             var page = new Panel { BackColor = UiTheme.AppBg, AutoScroll = true };
-            var autoCard = new GlassCard { Location = new Point(28, 6), Size = new Size(680, 276) };
+            int rowH = S(58);
+            var autoCard = new GlassCard { Location = PointS(28, 6), Size = new Size(S(680), rowH * 5 + S(4)) };
             var rows = new Tuple<string, string, Control>[] {
                 Tuple.Create("自动保活", "按设定间隔检查连接，异常时退避重试", (Control)chkAuto),
                 Tuple.Create("检查间隔（秒）", "支持 30 至 86400 秒", (Control)numInterval),
@@ -853,49 +860,50 @@ namespace CampusAuth
                 Tuple.Create("随 Windows 启动", "登录后静默驻留系统托盘", (Control)chkStartup),
                 Tuple.Create("认证后开启移动热点", "确认认证与外网通过后才会调用 hotspot.ps1", (Control)chkHotspot)
             };
-            priorityBar.Size = new Size(164, 30);
+            priorityBar.Size = SizeS(168, 30);
             List<Panel> seps = new List<Panel>();
             for (int i = 0; i < rows.Length; i++)
             {
-                int y = i * 55;
-                autoCard.Controls.Add(new Label { Text = rows[i].Item1, Location = new Point(20, y + 10), Size = new Size(280, 19), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
-                autoCard.Controls.Add(new Label { Text = rows[i].Item2, Location = new Point(20, y + 30), Size = new Size(340, 16), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.2F, FontStyle.Regular) });
+                int y = i * rowH;
+                autoCard.Controls.Add(new Label { Text = rows[i].Item1, Location = new Point(S(20), y + S(10)), Size = SizeS(280, 21), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
+                autoCard.Controls.Add(new Label { Text = rows[i].Item2, Location = new Point(S(20), y + S(32)), Size = SizeS(360, 19), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.2F, FontStyle.Regular) });
                 autoCard.Controls.Add(rows[i].Item3);
                 if (i < rows.Length - 1)
                 {
-                    var s = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = new Point(16, y + 54) };
+                    var s = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = new Point(S(16), y + rowH - 1) };
                     seps.Add(s); autoCard.Controls.Add(s);
                 }
             }
             page.Controls.Add(autoCard);
 
-            page.Controls.Add(new Label { Text = "定时连接", Location = new Point(32, 300), Size = new Size(140, 20), ForeColor = UiTheme.InkSecondary, BackColor = UiTheme.AppBg, Font = UiTheme.MakeFont(9F, FontStyle.Bold) });
-            var schedCard = new GlassCard { Location = new Point(28, 324), Size = new Size(680, 202) };
-            schedCard.Controls.Add(new Label { Text = "启用每日定时检测", Location = new Point(20, 11), Size = new Size(240, 19), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
-            schedCard.Controls.Add(new Label { Text = "输入 HH:mm 按回车添加，双击列表项可删除", Location = new Point(20, 31), Size = new Size(320, 16), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.2F, FontStyle.Regular) });
+            int schedTitleY = autoCard.Bottom + S(18);
+            page.Controls.Add(new Label { Text = "定时连接", Location = new Point(S(32), schedTitleY), Size = SizeS(140, 22), ForeColor = UiTheme.InkSecondary, BackColor = UiTheme.AppBg, Font = UiTheme.MakeFont(9F, FontStyle.Bold) });
+            var schedCard = new GlassCard { Location = new Point(S(28), schedTitleY + S(26)), Size = SizeS(680, 206) };
+            schedCard.Controls.Add(new Label { Text = "启用每日定时检测", Location = PointS(20, 11), Size = SizeS(240, 21), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
+            schedCard.Controls.Add(new Label { Text = "输入 HH:mm 按回车添加，双击列表项可删除", Location = PointS(20, 33), Size = SizeS(340, 19), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.2F, FontStyle.Regular) });
             schedCard.Controls.Add(chkSched);
-            var schedSep = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = new Point(16, 56) };
+            var schedSep = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = PointS(16, 58) };
             schedCard.Controls.Add(schedSep);
-            lstTimes.BorderStyle = BorderStyle.FixedSingle; lstTimes.BackColor = UiTheme.CardSoft; lstTimes.ForeColor = UiTheme.Ink; lstTimes.Font = UiTheme.MakeFont(9F, FontStyle.Regular); lstTimes.IntegralHeight = false; lstTimes.Location = new Point(20, 72); lstTimes.Size = new Size(220, 112);
+            lstTimes.BorderStyle = BorderStyle.FixedSingle; lstTimes.BackColor = UiTheme.CardSoft; lstTimes.ForeColor = UiTheme.Ink; lstTimes.Font = UiTheme.MakeFont(9F, FontStyle.Regular); lstTimes.IntegralHeight = false; lstTimes.Location = PointS(20, 74); lstTimes.Size = SizeS(220, 114);
             schedCard.Controls.Add(lstTimes);
-            timeInputBox.Size = new Size(92, 30); timeInputBox.Location = new Point(256, 72);
+            timeInputBox.Size = SizeS(96, 30); timeInputBox.Location = PointS(256, 74);
             schedCard.Controls.Add(timeInputBox);
-            btnAddTime.Location = new Point(358, 72); schedCard.Controls.Add(btnAddTime);
-            btnDelTime.Location = new Point(256, 114); schedCard.Controls.Add(btnDelTime);
+            btnAddTime.Location = PointS(362, 74); schedCard.Controls.Add(btnAddTime);
+            btnDelTime.Location = PointS(256, 116); schedCard.Controls.Add(btnDelTime);
             page.Controls.Add(schedCard);
 
-            var footnote = new Label { Text = "仅在本机运行，不修改系统代理、DNS 或路由。若门户包含验证码或未知表单，会交由浏览器处理。", Location = new Point(32, 540), Size = new Size(660, 20), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.AppBg, Font = UiTheme.MakeFont(8.2F, FontStyle.Regular) };
+            var footnote = new Label { Text = "仅在本机运行，不修改系统代理、DNS 或路由。若门户包含验证码或未知表单，会交由浏览器处理。", Location = new Point(S(32), schedCard.Bottom + S(14)), Size = SizeS(660, 22), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.AppBg, Font = UiTheme.MakeFont(8.2F, FontStyle.Regular) };
             page.Controls.Add(footnote);
 
             Action layout = delegate
             {
-                int w = Math.Max(420, page.ClientSize.Width - 56);
+                int w = Math.Max(S(460), Math.Min(S(980), page.ClientSize.Width - S(56)));
                 autoCard.Width = w;
-                foreach (var s in seps) s.Width = w - 32;
-                for (int i = 0; i < rows.Length; i++) { Control c = rows[i].Item3; c.Location = new Point(w - c.Width - 20, i * 55 + (55 - c.Height) / 2); }
-                schedCard.Width = w; schedSep.Width = w - 32;
-                chkSched.Location = new Point(w - chkSched.Width - 20, 16);
-                footnote.Width = w - 8;
+                foreach (var s in seps) s.Width = w - S(32);
+                for (int i = 0; i < rows.Length; i++) { Control c = rows[i].Item3; c.Location = new Point(w - c.Width - S(20), i * rowH + (rowH - c.Height) / 2); }
+                schedCard.Width = w; schedSep.Width = w - S(32);
+                chkSched.Location = new Point(w - chkSched.Width - S(20), S(17));
+                footnote.Width = w - S(8);
             };
             page.Resize += delegate { layout(); };
             layout();
@@ -905,7 +913,8 @@ namespace CampusAuth
         Panel BuildSettingsPage()
         {
             var page = new Panel { BackColor = UiTheme.AppBg, AutoScroll = true };
-            var cfgCard = new GlassCard { Location = new Point(28, 6), Size = new Size(680, 330) };
+            int rowH = S(58);
+            var cfgCard = new GlassCard { Location = PointS(28, 6), Size = new Size(S(680), rowH * 5 + S(58)) };
             var fields = new Tuple<string, string, Control>[] {
                 Tuple.Create("门户地址", "默认校园网 Dr.COM 门户", (Control)hostBox),
                 Tuple.Create("AC 地址", "可选参数", (Control)acBox),
@@ -916,55 +925,59 @@ namespace CampusAuth
             List<Panel> seps = new List<Panel>();
             for (int i = 0; i < fields.Length; i++)
             {
-                int y = i * 54;
-                cfgCard.Controls.Add(new Label { Text = fields[i].Item1, Location = new Point(20, y + 10), Size = new Size(180, 19), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
+                int y = i * rowH;
+                cfgCard.Controls.Add(new Label { Text = fields[i].Item1, Location = new Point(S(20), y + S(10)), Size = SizeS(200, 21), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
                 if (i < fields.Length - 1)
-                    cfgCard.Controls.Add(new Label { Text = fields[i].Item2, Location = new Point(20, y + 30), Size = new Size(260, 16), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.1F, FontStyle.Regular) });
+                    cfgCard.Controls.Add(new Label { Text = fields[i].Item2, Location = new Point(S(20), y + S(32)), Size = SizeS(280, 19), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.1F, FontStyle.Regular) });
                 else
                 {
-                    lblPwdHint.Location = new Point(20, y + 30); lblPwdHint.Size = new Size(280, 16); lblPwdHint.BackColor = UiTheme.CardBg; lblPwdHint.Font = UiTheme.MakeFont(8.1F, FontStyle.Regular);
+                    lblPwdHint.Location = new Point(S(20), y + S(32)); lblPwdHint.Size = SizeS(300, 19); lblPwdHint.BackColor = UiTheme.CardBg; lblPwdHint.Font = UiTheme.MakeFont(8.1F, FontStyle.Regular);
                     cfgCard.Controls.Add(lblPwdHint);
                 }
-                fields[i].Item3.Size = new Size(256, 32);
+                fields[i].Item3.Size = SizeS(260, 32);
                 cfgCard.Controls.Add(fields[i].Item3);
-                var s = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = new Point(16, y + 53) };
+                var s = new Panel { BackColor = UiTheme.Hairline, Height = 1, Location = new Point(S(16), y + rowH - 1) };
                 seps.Add(s); cfgCard.Controls.Add(s);
             }
-            btnForget.Location = new Point(16, 284);
+            int btnY = rowH * 5 + S(13);
+            btnForget.Location = new Point(S(16), btnY);
             cfgCard.Controls.Add(btnForget);
             cfgCard.Controls.Add(btnSave);
             page.Controls.Add(cfgCard);
 
-            saveBar = new GlassCard { CornerRadius = 12f, Location = new Point(28, 348), Size = new Size(680, 48), Visible = false };
-            saveBar.Controls.Add(new Label { Text = "认证参数有未保存更改", Location = new Point(18, 15), Size = new Size(260, 18), ForeColor = UiTheme.InkSecondary, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.8F, FontStyle.Regular) });
+            saveBar = new GlassCard { CornerRadius = 12f, Location = new Point(S(28), cfgCard.Bottom + S(12)), Size = SizeS(680, 50), Visible = false };
+            saveBar.Controls.Add(new Label { Text = "认证参数有未保存更改", Location = PointS(18, 15), Size = SizeS(260, 21), ForeColor = UiTheme.InkSecondary, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.8F, FontStyle.Regular) });
             saveBar.Controls.Add(btnRevert);
             saveBar.Controls.Add(btnSaveBar);
             page.Controls.Add(saveBar);
 
-            page.Controls.Add(new Label { Text = "传输安全", Location = new Point(32, 412), Size = new Size(140, 20), ForeColor = UiTheme.InkSecondary, BackColor = UiTheme.AppBg, Font = UiTheme.MakeFont(9F, FontStyle.Bold) });
-            var secCard = new GlassCard { Location = new Point(28, 436), Size = new Size(680, 58) };
-            secCard.Controls.Add(new Label { Text = "允许 HTTP 明文提交密码", Location = new Point(20, 11), Size = new Size(260, 19), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
-            secCard.Controls.Add(new Label { Text = "默认关闭；旧版校园网门户不提供链路加密", Location = new Point(20, 31), Size = new Size(340, 16), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.1F, FontStyle.Regular) });
+            int secTitleY = saveBar.Bottom + S(14);
+            page.Controls.Add(new Label { Text = "传输安全", Location = new Point(S(32), secTitleY), Size = SizeS(140, 22), ForeColor = UiTheme.InkSecondary, BackColor = UiTheme.AppBg, Font = UiTheme.MakeFont(9F, FontStyle.Bold) });
+            var secCard = new GlassCard { Location = new Point(S(28), secTitleY + S(26)), Size = SizeS(680, 62) };
+            secCard.Controls.Add(new Label { Text = "允许 HTTP 明文提交密码", Location = PointS(20, 11), Size = SizeS(280, 21), ForeColor = UiTheme.Ink, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(9.2F, FontStyle.Bold) });
+            secCard.Controls.Add(new Label { Text = "默认关闭；旧版校园网门户不提供链路加密", Location = PointS(20, 34), Size = SizeS(380, 19), ForeColor = UiTheme.InkMuted, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.1F, FontStyle.Regular) });
             secCard.Controls.Add(chkInsecureHttp);
             page.Controls.Add(secCard);
 
-            httpWarnCard = new GlassCard { CornerRadius = 12f, Location = new Point(28, 504), Size = new Size(680, 48), Visible = false };
-            httpWarnCard.Controls.Add(new Label { Text = "已开启 HTTP 明文传输：密码可能暴露给同一网络中的观察者或门户日志，仅在可信网络启用。", Location = new Point(16, 15), Size = new Size(640, 18), ForeColor = UiTheme.AmberInk, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.2F, FontStyle.Regular) });
+            httpWarnCard = new GlassCard { CornerRadius = 12f, Location = new Point(S(28), secCard.Bottom + S(10)), Size = SizeS(680, 50), Visible = false };
+            var lblWarn = new Label { Text = "已开启 HTTP 明文传输：密码可能暴露给同一网络中的观察者或门户日志，仅在可信网络启用。", Location = PointS(16, 15), Size = SizeS(640, 21), ForeColor = UiTheme.AmberInk, BackColor = UiTheme.CardBg, Font = UiTheme.MakeFont(8.2F, FontStyle.Regular), AutoEllipsis = true };
+            httpWarnCard.Controls.Add(lblWarn);
             page.Controls.Add(httpWarnCard);
 
             Action layout = delegate
             {
-                int w = Math.Max(420, page.ClientSize.Width - 56);
+                int w = Math.Max(S(460), Math.Min(S(980), page.ClientSize.Width - S(56)));
                 cfgCard.Width = w;
-                foreach (var s in seps) s.Width = w - 32;
-                for (int i = 0; i < fields.Length; i++) fields[i].Item3.Location = new Point(w - fields[i].Item3.Width - 20, i * 54 + 11);
-                btnSave.Location = new Point(w - btnSave.Width - 20, 284);
+                foreach (var s in seps) s.Width = w - S(32);
+                for (int i = 0; i < fields.Length; i++) fields[i].Item3.Location = new Point(w - fields[i].Item3.Width - S(20), i * rowH + (rowH - fields[i].Item3.Height) / 2);
+                btnSave.Location = new Point(w - btnSave.Width - S(20), btnY);
                 saveBar.Width = w;
-                btnSaveBar.Location = new Point(w - btnSaveBar.Width - 14, 10);
-                btnRevert.Location = new Point(btnSaveBar.Left - btnRevert.Width - 6, 10);
+                btnSaveBar.Location = new Point(w - btnSaveBar.Width - S(14), S(11));
+                btnRevert.Location = new Point(btnSaveBar.Left - btnRevert.Width - S(6), S(11));
                 secCard.Width = w;
-                chkInsecureHttp.Location = new Point(w - chkInsecureHttp.Width - 20, 17);
+                chkInsecureHttp.Location = new Point(w - chkInsecureHttp.Width - S(20), (secCard.Height - chkInsecureHttp.Height) / 2);
                 httpWarnCard.Width = w;
+                lblWarn.Width = w - S(32);
             };
             page.Resize += delegate { layout(); };
             layout();

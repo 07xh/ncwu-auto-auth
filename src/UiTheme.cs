@@ -42,6 +42,37 @@ namespace CampusAuth
         public static readonly Color ControlHover = Color.FromArgb(245, 247, 250);
         public static readonly Color ControlPress = Color.FromArgb(235, 238, 243);
 
+        static float _dpiScale = 1f;
+        static bool _dpiInitialized;
+
+        public static float Scale
+        {
+            get
+            {
+                if (!_dpiInitialized) InitDpi();
+                return _dpiScale;
+            }
+        }
+
+        public static void InitDpi()
+        {
+            try
+            {
+                using (var g = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    float s = g.DpiX / 96f;
+                    _dpiScale = s >= 0.75f && s <= 4f ? s : 1f;
+                }
+            }
+            catch { _dpiScale = 1f; }
+            _dpiInitialized = true;
+        }
+
+        public static int S(int px) { return (int)Math.Round(px * Scale); }
+        public static float Sf(float px) { return px * Scale; }
+        public static Size SizeS(int w, int h) { return new Size(S(w), S(h)); }
+        public static Point PointS(int x, int y) { return new Point(S(x), S(y)); }
+
         public static Font MakeFont(float size, FontStyle style)
         {
             try { return new Font("Microsoft YaHei UI", size, style); }

@@ -90,6 +90,7 @@ namespace CampusAuth
         static void Run(string[] args)
         {
             try { SetProcessDPIAware(); } catch { }
+            UiTheme.InitDpi();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm(Array.IndexOf(args, "--tray") >= 0));
