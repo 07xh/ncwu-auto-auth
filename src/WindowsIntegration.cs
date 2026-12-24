@@ -35,19 +35,29 @@ namespace CampusAuth
                 {
                     Type t = Type.GetTypeFromProgID("WScript.Shell");
                     if (t == null) throw new InvalidOperationException("WScript.Shell 不可用");
-                    object sh = Activator.CreateInstance(t);
-                    object sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod,
-                        null, sh, new object[] { link });
-                    Type sct = sc.GetType();
-                    sct.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc,
-                        new object[] { Application.ExecutablePath });
-                    sct.InvokeMember("Arguments", System.Reflection.BindingFlags.SetProperty, null, sc,
-                        new object[] { "--tray" });
-                    sct.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc,
-                        new object[] { Application.StartupPath });
-                    sct.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc,
-                        new object[] { "NCWU 校园网自动认证" });
-                    sct.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
+                    object sh = null;
+                    object sc = null;
+                    try
+                    {
+                        sh = Activator.CreateInstance(t);
+                        sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod,
+                            null, sh, new object[] { link });
+                        Type sct = sc.GetType();
+                        sct.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc,
+                            new object[] { Application.ExecutablePath });
+                        sct.InvokeMember("Arguments", System.Reflection.BindingFlags.SetProperty, null, sc,
+                            new object[] { "--tray" });
+                        sct.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc,
+                            new object[] { Application.StartupPath });
+                        sct.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc,
+                            new object[] { "NCWU 校园网自动认证" });
+                        sct.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
+                    }
+                    finally
+                    {
+                        if (sc != null) try { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(sc); } catch { }
+                        if (sh != null) try { System.Runtime.InteropServices.Marshal.FinalReleaseComObject(sh); } catch { }
+                    }
                     Log("已加入开机自启");
                 }
                 else

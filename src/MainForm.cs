@@ -102,6 +102,7 @@ namespace CampusAuth
             tray.ContextMenuStrip=null;
             tray.Dispose();
             if(menu!=null) menu.Dispose();
+            try { lifetime.Dispose(); } catch (ObjectDisposedException) { }
             base.OnFormClosed(e);
         }
 
@@ -810,7 +811,7 @@ namespace CampusAuth
                 chkAuto.Checked = cfg.GetBool("auto.enabled",false);
                 chkHotspot.Checked = cfg.GetBool("hotspot.auto",false);
                 chkSched.Checked = cfg.GetBool("schedule.enabled",false);
-                numInterval.Value = cfg.GetInt("watch.intervalSec",300);
+                numInterval.Value = Math.Max(numInterval.Minimum, Math.Min(numInterval.Maximum, cfg.GetInt("watch.intervalSec",300)));
                 lstTimes.Items.Clear();
                 foreach (string time in cfg.GetList("schedule.times")) lstTimes.Items.Add(time);
             }
@@ -844,7 +845,7 @@ namespace CampusAuth
             txtAccount.Text = cfg.Get("account", "");
             txtCarrier.Text = cfg.Get("carrier", "");
             txtPassword.Clear();
-            numInterval.Value = cfg.GetInt("watch.intervalSec",300);
+            numInterval.Value = Math.Max(numInterval.Minimum, Math.Min(numInterval.Maximum, cfg.GetInt("watch.intervalSec",300)));
             chkAuto.Checked = cfg.GetBool("auto.enabled", false);
             chkStartup.Checked = StartupExists();
             chkHotspot.Checked = cfg.GetBool("hotspot.auto", false);
@@ -1017,7 +1018,7 @@ namespace CampusAuth
                 if(String.IsNullOrEmpty(landing)){Log("未找到当前网卡的真实登录跳转，没有提交凭据");return;}
                 var info=new System.Diagnostics.ProcessStartInfo(landing);
                 info.UseShellExecute=true;
-                System.Diagnostics.Process.Start(info);
+                using (System.Diagnostics.Process.Start(info)) { }
             });
         }
 

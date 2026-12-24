@@ -510,6 +510,233 @@ namespace CampusAuth
             return result;
         }
 
+        static byte[] ReadBoundedStreamBytes(Stream input, int maxBytes, int expectedLength)
+        {
+            if (expectedLength > maxBytes) throw new InvalidDataException("ResponseTooLarge");
+            using (var buffer = new MemoryStream())
+            {
+                var chunk = new byte[8192];
+                int total = 0;
+                while (true)
+                {
+                    int remaining = maxBytes - total;
+                    int toRead = expectedLength >= 0 ? Math.Min(expectedLength - total, chunk.Length) : (remaining >= chunk.Length ? chunk.Length : remaining + 1);
+                    if (toRead <= 0) break;
+                    int count = input.Read(chunk, 0, toRead);
+                    if (count <= 0) break;
+                    if (total + count > maxBytes) throw new InvalidDataException("ResponseTooLarge");
+                    buffer.Write(chunk, 0, count);
+                    total += count;
+                    if (expectedLength >= 0 && total >= expectedLength) break;
+                }
+                return buffer.ToArray();
+            }
+        }
+
+        static byte[] DecodeChunkedBytes(byte[] raw, int maxBytes)
+        {
+            using (var output = new MemoryStream())
+            {
+                int pos = 0;
+                while (pos < raw.Length)
+                {
+                    int lineEnd = -1;
+                    for (int i = pos; i + 1 < raw.Length; i++)
+                        if (raw[i] == '\r' && raw[i + 1] == '\n') { lineEnd = i; break; }
+                    if (lineEnd < 0) throw new InvalidDataException("InvalidChunkedEncoding");
+                    string sizeText = Encoding.ASCII.GetString(raw, pos, lineEnd - pos);
+                    int semi = sizeText.IndexOf(';');
+                    if (semi >= 0) sizeText = sizeText.Substring(0, semi);
+                    int size;
+                    if (!int.TryParse(sizeText.Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out size) || size < 0)
+                        throw new InvalidDataException("InvalidChunkedEncoding");
+                    pos = lineEnd + 2;
+                    if (size == 0) break;
+                    if (output.Length + size > maxBytes) throw new InvalidDataException("ResponseTooLarge");
+                    if (pos + size + 2 > raw.Length) throw new InvalidDataException("InvalidChunkedEncoding");
+                    output.Write(raw, pos, size);
+                    pos += size + 2;
+                }
+                return output.ToArray();
+            }
+        }
+
+        internal static HttpResult HttpOnAdapter(string url, string method, byte[] body, Adapter adapter,
+                                                 int timeoutMs, string referer,
+                                                 CancellationToken cancellationToken = default(CancellationToken))
+        {
+            Uri uri;
+            IPAddress remoteIp, localIp;
+            if (adapter == null || !Uri.TryCreate(url, UriKind.Absolute, out uri) ||
+                uri.Scheme != Uri.UriSchemeHttp || !IPAddress.TryParse(uri.Host, out remoteIp) ||
+                remoteIp.AddressFamily != AddressFamily.InterNetwork ||
+                !IPAddress.TryParse(adapter.Ip ?? "", out localIp) ||
+                localIp.AddressFamily != AddressFamily.InterNetwork)
+            {
+                return Http(url, method, body, adapter == null ? null : adapter.Ip, timeoutMs, false, referer, cancellationToken);
+            }
+
+            var result = new HttpResult();
+            int effectiveTimeout = Math.Max(1, timeoutMs);
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                deadline.CancelAfter(effectiveTimeout);
+                CancellationToken token = deadline.Token;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                try
+                {
+                    token.ThrowIfCancellationRequested();
+                    using (var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp))
+                    using (token.Register(delegate { try { socket.Close(); } catch (Exception) { } }))
+                    {
+                        if (adapter.Index > 0)
+                            socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)IpUnicastIf, IPAddress.HostToNetworkOrder(adapter.Index));
+                        socket.Bind(new IPEndPoint(localIp, 0));
+                        var pending = socket.BeginConnect(remoteIp, uri.Port, null, null);
+                        using (var wait = pending.AsyncWaitHandle)
+                        {
+                            int connectBudget = Math.Max(1, effectiveTimeout - (int)clock.ElapsedMilliseconds);
+                            int signalled = WaitHandle.WaitAny(new WaitHandle[] { wait, token.WaitHandle }, connectBudget);
+                            if (signalled != 0)
+                            {
+                                result.Error = cancellationToken.IsCancellationRequested ? "Cancelled" : "Timeout";
+                                return result;
+                            }
+                        }
+                        token.ThrowIfCancellationRequested();
+                        socket.EndConnect(pending);
+
+                        using (var stream = new NetworkStream(socket))
+                        {
+                            int writeBudget = Math.Max(1, effectiveTimeout - (int)clock.ElapsedMilliseconds);
+                            stream.WriteTimeout = writeBudget;
+                            string hostHeader = uri.IsDefaultPort ? uri.Host : uri.Host + ":" + uri.Port.ToString(CultureInfo.InvariantCulture);
+                            var req = new StringBuilder();
+                            req.Append(method).Append(' ').Append(uri.PathAndQuery).Append(" HTTP/1.1\r\n");
+                            req.Append("Host: ").Append(hostHeader).Append("\r\n");
+                            req.Append("User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\n");
+                            req.Append("Accept-Encoding: gzip, deflate\r\n");
+                            req.Append("Connection: close\r\n");
+                            if (!String.IsNullOrEmpty(referer)) req.Append("Referer: ").Append(referer).Append("\r\n");
+                            if (body != null)
+                            {
+                                req.Append("Content-Type: application/x-www-form-urlencoded\r\n");
+                                req.Append("Content-Length: ").Append(body.Length.ToString(CultureInfo.InvariantCulture)).Append("\r\n");
+                            }
+                            req.Append("\r\n");
+                            byte[] headerBytes = Encoding.ASCII.GetBytes(req.ToString());
+                            stream.Write(headerBytes, 0, headerBytes.Length);
+                            if (body != null && body.Length > 0) stream.Write(body, 0, body.Length);
+
+                            using (var raw = new MemoryStream())
+                            {
+                                var buf = new byte[8192];
+                                int headerEnd = -1;
+                                while (true)
+                                {
+                                    token.ThrowIfCancellationRequested();
+                                    int remainingMs = effectiveTimeout - (int)clock.ElapsedMilliseconds;
+                                    if (remainingMs <= 0) { result.Error = "Timeout"; return result; }
+                                    stream.ReadTimeout = Math.Min(1000, remainingMs);
+                                    int read = stream.Read(buf, 0, buf.Length);
+                                    if (read <= 0) break;
+                                    if (raw.Length + read > MaxHttpResponseBytes + 65536)
+                                        throw new InvalidDataException("ResponseTooLarge");
+                                    raw.Write(buf, 0, read);
+                                    if (headerEnd < 0)
+                                    {
+                                        byte[] data = raw.GetBuffer();
+                                        int len = (int)raw.Length;
+                                        for (int i = 0; i + 3 < len; i++)
+                                        {
+                                            if (data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n')
+                                            {
+                                                headerEnd = i + 4;
+                                                break;
+                                            }
+                                        }
+                                        if (headerEnd < 0 && len > 32768)
+                                            throw new InvalidDataException("ResponseTooLarge");
+                                    }
+                                }
+
+                                if (headerEnd < 0) { result.Error = "InvalidHttpResponse"; return result; }
+                                byte[] all = raw.ToArray();
+                                string headerBlock = Encoding.ASCII.GetString(all, 0, headerEnd - 4);
+                                int firstLineEnd = headerBlock.IndexOf("\r\n", StringComparison.Ordinal);
+                                string statusLine = firstLineEnd >= 0 ? headerBlock.Substring(0, firstLineEnd) : headerBlock;
+                                var statusMatch = Regex.Match(statusLine, @"^HTTP/1\.[01]\s+(\d{3})\b");
+                                if (!statusMatch.Success) { result.Error = "InvalidHttpResponse"; return result; }
+                                result.Code = int.Parse(statusMatch.Groups[1].Value, CultureInfo.InvariantCulture);
+                                result.Headers = firstLineEnd >= 0 ? headerBlock.Substring(firstLineEnd + 2) : "";
+
+                                bool chunked = Regex.IsMatch(result.Headers, @"(?im)^Transfer-Encoding:\s*[^\r\n]*chunked");
+                                var clMatch = Regex.Match(result.Headers, @"(?im)^Content-Length:\s*(\d+)");
+                                int contentLength = -1;
+                                if (clMatch.Success)
+                                {
+                                    long parsedLen;
+                                    if (!long.TryParse(clMatch.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out parsedLen) ||
+                                        parsedLen > MaxHttpResponseBytes)
+                                        throw new InvalidDataException("ResponseTooLarge");
+                                    contentLength = (int)parsedLen;
+                                }
+
+                                int bodyLen = all.Length - headerEnd;
+                                if (!chunked && bodyLen > MaxHttpResponseBytes) throw new InvalidDataException("ResponseTooLarge");
+                                byte[] payload = new byte[bodyLen];
+                                Buffer.BlockCopy(all, headerEnd, payload, 0, bodyLen);
+                                if (chunked) payload = DecodeChunkedBytes(payload, MaxHttpResponseBytes);
+                                else if (contentLength >= 0 && payload.Length > contentLength)
+                                {
+                                    byte[] trimmed = new byte[contentLength];
+                                    Buffer.BlockCopy(payload, 0, trimmed, 0, contentLength);
+                                    payload = trimmed;
+                                }
+
+                                var ceMatch = Regex.Match(result.Headers, @"(?im)^Content-Encoding:\s*([^\r\n]+)");
+                                if (ceMatch.Success)
+                                {
+                                    string enc = ceMatch.Groups[1].Value.Trim().ToLowerInvariant();
+                                    if (enc == "gzip")
+                                    {
+                                        using (var ms = new MemoryStream(payload))
+                                        using (var gz = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionMode.Decompress))
+                                            payload = ReadBoundedStreamBytes(gz, MaxHttpResponseBytes, -1);
+                                    }
+                                    else if (enc == "deflate")
+                                    {
+                                        using (var ms = new MemoryStream(payload))
+                                        using (var df = new System.IO.Compression.DeflateStream(ms, System.IO.Compression.CompressionMode.Decompress))
+                                            payload = ReadBoundedStreamBytes(df, MaxHttpResponseBytes, -1);
+                                    }
+                                }
+
+                                result.Body = Gbk.GetString(payload);
+                                result.Ok = true;
+                                return result;
+                            }
+                        }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    result.Error = cancellationToken.IsCancellationRequested ? "Cancelled" : "Timeout";
+                    result.Ok = false;
+                    return result;
+                }
+                catch (Exception error)
+                {
+                    if (token.IsCancellationRequested)
+                        result.Error = cancellationToken.IsCancellationRequested ? "Cancelled" : "Timeout";
+                    else
+                        result.Error = HttpError(error);
+                    result.Ok = false;
+                    return result;
+                }
+            }
+        }
+
         public static string Marker(string body)
         {
             if (body == null) return null;
@@ -532,7 +759,10 @@ namespace CampusAuth
                     socket.Bind(new IPEndPoint(IPAddress.Parse(a.Ip), 0));
                     var pending = socket.BeginConnect(IPAddress.Parse(address), 443, null, null);
                     using (var wait = pending.AsyncWaitHandle)
-                        if (!wait.WaitOne(2500)) return false;
+                    {
+                        int signalled = WaitHandle.WaitAny(new WaitHandle[] { wait, cancellationToken.WaitHandle }, 2500);
+                        if (signalled != 0) return false;
+                    }
                     cancellationToken.ThrowIfCancellationRequested();
                     socket.EndConnect(pending);
                     using (var stream = new NetworkStream(socket))
@@ -839,7 +1069,7 @@ namespace CampusAuth
             string landing = CampusRedirect(host, a, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (landing == null) return progress.Transient();
-            var page = Http(landing, "GET", null, a.Ip, 4500, false, null, cancellationToken);
+            var page = HttpOnAdapter(landing, "GET", null, a, 4500, null, cancellationToken);
             if (!page.Ok || page.Code >= 500) return progress.Transient();
             if (page.Code != 200 || BrowserLoginEndpoint(page.Body, host) == null)
                 return "未确认学校认证页版本，请用浏览器";
@@ -867,8 +1097,8 @@ namespace CampusAuth
                 Convert.ToBase64String(Encoding.UTF8.GetBytes(a.Ip)), "wlan_user_ipv6", "", "wlan_user_ssid", "",
                 "wlan_user_areaid", "", "wlan_ac_ip", Convert.ToBase64String(Encoding.UTF8.GetBytes(controller)),
                 "wlan_ap_mac", "", "gw_id", "", "callback", "campus_cb");
-            var configReply = Http(baseUrl + "portal/page/loadConfig?" + configQuery, "GET", null,
-                a.Ip, 5000, false, landing, cancellationToken);
+            var configReply = HttpOnAdapter(baseUrl + "portal/page/loadConfig?" + configQuery, "GET", null,
+                a, 5000, landing, cancellationToken);
             if (!configReply.Ok || configReply.Code >= 500) return progress.Transient();
             var response = BrowserJson(configReply);
             object d;
@@ -880,8 +1110,8 @@ namespace CampusAuth
                 !Regex.IsMatch(program, @"^[A-Za-z0-9_-]{1,40}$") ||
                 !Regex.IsMatch(index, @"^[A-Za-z0-9_-]{1,40}$"))
                 return "认证方式需要浏览器确认，未提交";
-            var template = Http(baseUrl + "extern/" + program + "/" + index + "/pc.js", "GET", null,
-                a.Ip, 5000, false, landing, cancellationToken);
+            var template = HttpOnAdapter(baseUrl + "extern/" + program + "/" + index + "/pc.js", "GET", null,
+                a, 5000, landing, cancellationToken);
             if (!template.Ok || template.Code >= 500) return progress.Transient();
             if (template.Code != 200 || !AllowsAutomaticTemplate(template.Body, carrier))
                 return "认证页含额外验证或不支持的表单结构，请用浏览器";
@@ -900,8 +1130,8 @@ namespace CampusAuth
             cancellationToken.ThrowIfCancellationRequested();
             if (progress.Current != null && !progress.Current()) return progress.Transient();
             progress.Submitted = true;
-            var reply = BrowserJson(Http(baseUrl + "portal/login?" + qs, "GET", null, a.Ip, 10000,
-                false, landing, cancellationToken));
+            var reply = BrowserJson(HttpOnAdapter(baseUrl + "portal/login?" + qs, "GET", null, a, 10000,
+                landing, cancellationToken));
             string accepted = RecordValue(reply, "result");
             if (accepted != "1" && accepted != "ok")
             {
@@ -997,7 +1227,7 @@ namespace CampusAuth
                 return new PortalState { Detail = "不是本工具支持的 NCWU 校园网门户，未发出探测" };
             return CollectNetworkState(
                 token => CampusRedirect(host, a, token),
-                token => Http("http://" + host + "/", "GET", null, a.Ip, 3500, false, null, token),
+                token => HttpOnAdapter("http://" + host + "/", "GET", null, a, 3500, null, token),
                 token => CheckPublic(a, token),
                 NetworkProbeDeadlineMs,
                 cancellationToken);
