@@ -55,7 +55,44 @@ namespace CampusAuth
                 if (timed.State != "unknown" || !timed.Detail.Contains("超时") || Portal.CanAutoAttempt(timed, false))
                     throw new Exception("deadline must cancel unfinished probes and fail closed");
 
-                Console.WriteLine("PASS concurrent probes, captive precedence, fail-closed and deadline cancellation");
+                var tunHijack = Portal.CollectNetworkState(
+                    token => null,
+                    token => new HttpResult { Ok = false, Error = "Timeout" },
+                    token => true,
+                    5000,
+                    CancellationToken.None,
+                    () => true);
+                if (tunHijack.State != "internet_only" || !tunHijack.Detail.Contains("TUN") || Portal.CanShareHotspot(tunHijack))
+                    throw new Exception("active TUN interference must report diagnostic hint and remain fail-closed");
+
+                var chkOk = Portal.CheckDrcomStatus(new HttpResult
+                {
+                    Ok = true,
+                    Code = 200,
+                    Body = "campus_cb({\"result\":1,\"uid\":\"202400001\",\"v46ip\":\"10.246.4.110\"})"
+                }, "10.246.4.110");
+                if (chkOk == null || Portal.ClassifyState(chkOk, true).State != "online")
+                    throw new Exception("matching drcom/chkstatus result=1 should confirm online state");
+
+                var chkWrongIp = Portal.CheckDrcomStatus(new HttpResult
+                {
+                    Ok = true,
+                    Code = 200,
+                    Body = "campus_cb({\"result\":1,\"uid\":\"202400001\",\"v46ip\":\"10.246.9.99\"})"
+                }, "10.246.4.110");
+                if (chkWrongIp != null)
+                    throw new Exception("drcom/chkstatus with mismatched v46ip must fail closed");
+
+                var chkOff = Portal.CheckDrcomStatus(new HttpResult
+                {
+                    Ok = true,
+                    Code = 200,
+                    Body = "campus_cb({\"result\":0})"
+                }, "10.246.4.110");
+                if (chkOff == null || Portal.ClassifyState(chkOff, false).State != "offline")
+                    throw new Exception("drcom/chkstatus result=0 should classify offline");
+
+                Console.WriteLine("PASS concurrent probes, captive precedence, drcom/chkstatus, TUN hint, fail-closed and deadline cancellation");
                 return 0;
             }
             catch (Exception e) { Console.WriteLine(e.Message); return 1; }

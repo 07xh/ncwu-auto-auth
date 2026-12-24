@@ -50,6 +50,57 @@ namespace CampusAuth
         const string SkipPattern =
             "FlClash|Mihomo|Meta Tunnel|Tailscale|Wintun|WireGuard|TAP-|vEthernet|Hyper-V|VMware|VirtualBox|Bluetooth|Wi-Fi Direct|Loopback|Npcap|ZeroTier";
 
+        const string TunnelPattern =
+            "FlClash|Mihomo|Meta Tunnel|Wintun|WireGuard|TAP-|Sing-Box|Clash";
+
+        public static bool HasActiveTunnelAdapter()
+        {
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                    if (Regex.IsMatch(ni.Name + " " + ni.Description, TunnelPattern, RegexOptions.IgnoreCase))
+                        return true;
+                }
+            }
+            catch (Exception) { }
+            return false;
+        }
+
+        public static HttpResult CheckDrcomStatus(HttpResult chkResult, string adapterIp)
+        {
+            var data = BrowserJson(chkResult);
+            if (data == null) return null;
+            string res = RecordValue(data, "result");
+            string v46ip = RecordValue(data, "v46ip");
+            string v4ip = RecordValue(data, "v4ip");
+            string uid = RecordValue(data, "uid");
+            if (res == "1")
+            {
+                string reportedIp = !String.IsNullOrEmpty(v46ip) ? v46ip : v4ip;
+                if (!String.IsNullOrEmpty(adapterIp) && !String.IsNullOrEmpty(reportedIp) &&
+                    !String.Equals(reportedIp, adapterIp, StringComparison.OrdinalIgnoreCase))
+                    return null;
+                return new HttpResult
+                {
+                    Ok = true,
+                    Code = 200,
+                    Body = "<!--Dr.COMWebLoginID_1.htm-->uid='" + uid + "'"
+                };
+            }
+            if (res == "0")
+            {
+                return new HttpResult
+                {
+                    Ok = true,
+                    Code = 200,
+                    Body = "<!--Dr.COMWebLoginID_0.htm-->"
+                };
+            }
+            return null;
+        }
+
         public static string SsidFromNetsh(string output, string interfaceId)
         {
             Guid target;
@@ -1166,7 +1217,8 @@ namespace CampusAuth
             Func<CancellationToken, HttpResult> readPortal,
             Func<CancellationToken, bool> readInternet,
             int deadlineMs = NetworkProbeDeadlineMs,
-            CancellationToken externalToken = default(CancellationToken))
+            CancellationToken externalToken = default(CancellationToken),
+            Func<bool> detectTunnel = null)
         {
             using (var cancellation = CancellationTokenSource.CreateLinkedTokenSource(externalToken))
             {
@@ -1214,10 +1266,27 @@ namespace CampusAuth
                 var result = ClassifyState(portal.Result, internet.Result);
                 if (internet.Result && result.State == "offline")
                     return new PortalState { State = "internet_only", Detail = "这块网卡外网可用，但门户认证与探测结果不一致" };
+                if (internet.Result && !portal.Result.Ok && result.State == "internet_only")
+                {
+                    bool tunActive = detectTunnel != null ? detectTunnel() : HasActiveTunnelAdapter();
+                    if (tunActive)
+                        result.Detail = "检测到 TUN 代理可能接管外网探测，当前物理网卡到校园门户未通";
+                }
                 if (!internet.Result && !portal.Result.Ok)
                     result.Detail = "当前网卡到校园门户和外网均未通过；未尝试登录";
                 return result;
             }
+        }
+
+        static HttpResult ReadPortalWithFallback(string host, Adapter a, CancellationToken token)
+        {
+            var home = HttpOnAdapter("http://" + host + "/", "GET", null, a, 3500, null, token);
+            if (home.Ok && home.Code == 200 && Marker(home.Body) != null)
+                return home;
+            if (!home.Ok) return home;
+            var chk = HttpOnAdapter("http://" + host + "/drcom/chkstatus?callback=campus_cb", "GET", null, a, 2500, null, token);
+            var normalized = CheckDrcomStatus(chk, a == null ? null : a.Ip);
+            return normalized ?? home;
         }
 
         public static PortalState GetState(Cfg cfg, Adapter a, CancellationToken cancellationToken = default(CancellationToken))
@@ -1227,7 +1296,7 @@ namespace CampusAuth
                 return new PortalState { Detail = "不是本工具支持的 NCWU 校园网门户，未发出探测" };
             return CollectNetworkState(
                 token => CampusRedirect(host, a, token),
-                token => HttpOnAdapter("http://" + host + "/", "GET", null, a, 3500, null, token),
+                token => ReadPortalWithFallback(host, a, token),
                 token => CheckPublic(a, token),
                 NetworkProbeDeadlineMs,
                 cancellationToken);
