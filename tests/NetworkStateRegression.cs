@@ -10,6 +10,31 @@ namespace CampusAuth
         {
             try
             {
+                Func<string,bool> valid = raw => Portal.ValidProbeResponse(
+                    new System.IO.MemoryStream(System.Text.Encoding.ASCII.GetBytes(raw)));
+                if (!valid("HTTP/1.1 200 OK\r\ncontent-type: application/dns-message\r\n\r\n") ||
+                    valid("HTTP/1.1 302 Found\r\nContent-Type: application/dns-message\r\n\r\n") ||
+                    valid("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n") ||
+                    valid("HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\n"))
+                    throw new Exception("invalid HTTPS probe classification");
+                string[] sequence = { "offline", "online", "limited", "online", "online" };
+                int reads = 0;
+                var stable = Portal.VerifyRelease(() => new PortalState { State = sequence[reads++] },
+                    ms => {}, CancellationToken.None);
+                if (reads != 5 || !Portal.CanShareHotspot(stable)) throw new Exception("unstable release");
+                reads = 0;
+                var limited = Portal.VerifyRelease(() => { reads++; return new PortalState { State = "limited" }; },
+                    ms => {}, CancellationToken.None);
+                if (reads != 5 || Portal.CanShareHotspot(limited)) throw new Exception("unbounded verification");
+                using (var stop = new CancellationTokenSource())
+                {
+                    try
+                    {
+                        Portal.VerifyRelease(() => limited, ms => stop.Cancel(), stop.Token);
+                        throw new Exception("ignored cancellation");
+                    }
+                    catch (OperationCanceledException) { }
+                }
                 var start = new ManualResetEvent(false);
                 var state = Portal.CollectNetworkState(
                     token => { if (!start.WaitOne(1000)) throw new Exception("redirect probe was not parallel"); return null; },

@@ -519,6 +519,24 @@ namespace CampusAuth
 
         const int IpUnicastIf = 31;
 
+        // A TLS handshake alone can succeed on a restricted network.
+        internal static bool ValidProbeResponse(Stream stream)
+        {
+            var header = new StringBuilder();
+            for (int i = 0; i < 8192; i++)
+            {
+                int ch = stream.ReadByte();
+                if (ch < 0) return false;
+                header.Append((char)ch);
+                int n = header.Length;
+                if (n < 4 || ch != 10 || header[n-2] != '\r' || header[n-3] != '\n' || header[n-4] != '\r') continue;
+                string value = header.ToString();
+                return Regex.IsMatch(value, @"\AHTTP/1\.[01] 200[ \r]") &&
+                    Regex.IsMatch(value, @"\r\nContent-Type:[ \t]*application/dns-message[ \t]*[;\r]", RegexOptions.IgnoreCase);
+            }
+            return false;
+        }
+
         static bool ProbeHttps(Adapter a, string address, string host, CancellationToken cancellationToken)
         {
             try
@@ -543,7 +561,14 @@ namespace CampusAuth
                         {
                             ssl.AuthenticateAsClient(host, null, System.Security.Authentication.SslProtocols.Tls12, false);
                             cancellationToken.ThrowIfCancellationRequested();
-                            return ssl.IsAuthenticated;
+                            if (!ssl.IsAuthenticated) return false;
+                            // RFC 8484, fixed example.com A query, no user data.
+                            byte[] request = Encoding.ASCII.GetBytes(
+                                "GET /dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE HTTP/1.1\r\nHost: " +
+                                host + "\r\nAccept: application/dns-message\r\nConnection: close\r\n\r\n");
+                            ssl.Write(request, 0, request.Length);
+                            using (var input = new BufferedStream(ssl, 4096))
+                                return ValidProbeResponse(input);
                         }
                     }
                 }
@@ -574,14 +599,16 @@ namespace CampusAuth
                             return true;
                         }
                         int other = 1 - first;
-                        if (probes[other].IsCompleted) return probes[other].Result;
+                        probes[other].Wait(token);
+                        return probes[other].Result;
                     }
                 }
                 catch (OperationCanceledException)
                 {
                     deadline.Cancel();
                     try { Task.WaitAll(probes, 500); } catch (AggregateException) { }
-                    throw;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return false;
                 }
             }
         }
@@ -910,10 +937,39 @@ namespace CampusAuth
                     ? "门户未确认登录（代码 " + code + "），请用浏览器"
                     : "门户未确认登录，请用浏览器";
             }
-            if (cancellationToken.WaitHandle.WaitOne(1200)) cancellationToken.ThrowIfCancellationRequested();
-            progress.VerifiedState = GetState(cfg, a, cancellationToken);
+            progress.VerifiedState = VerifyRelease(
+                () => GetState(cfg, a, cancellationToken),
+                ms => { if (cancellationToken.WaitHandle.WaitOne(ms)) cancellationToken.ThrowIfCancellationRequested(); },
+                cancellationToken);
             verified = CanShareHotspot(progress.VerifiedState);
             return verified ? "新版登录成功，校园网外网已验证" : "门户返回成功，但尚未确认校园认证及外网状态";
+        }
+
+        internal static PortalState VerifyRelease(Func<PortalState> read, Action<int> wait, CancellationToken token)
+        {
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            PortalState last = null;
+            bool previousUp = false;
+            foreach (int delay in new int[] { 1200, 2000, 4000, 8000, 8000 })
+            {
+                token.ThrowIfCancellationRequested();
+                if (!previousUp && last != null && timer.ElapsedMilliseconds + delay > 30000) break;
+                wait(previousUp ? 1000 : delay);
+                token.ThrowIfCancellationRequested();
+                last = read();
+                token.ThrowIfCancellationRequested();
+                bool up = CanShareHotspot(last);
+                if (up && previousUp) return last;
+                previousUp = up;
+            }
+            if (previousUp)
+            {
+                wait(1000);
+                token.ThrowIfCancellationRequested();
+                last = read();
+                token.ThrowIfCancellationRequested();
+            }
+            return last;
         }
 
         public static bool CanAutoAttempt(PortalState st, bool alreadyAttempted)
