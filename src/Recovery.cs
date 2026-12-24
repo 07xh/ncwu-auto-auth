@@ -12,6 +12,13 @@ namespace CampusAuth
         public Func<bool> Current;
         public PortalState VerifiedState;
         public bool Submitted;
+        public bool ReleaseRetry, SecondAttempt;
+        public bool CanRetryRelease(long now, Adapter current)
+        {
+            return Submitted && ReleaseRetry && !SecondAttempt && Next > 0 && now >= Next &&
+                RecoveryPolicy.Same(SubmittedOn, current);
+        }
+        public Adapter SubmittedOn;
         public int Remaining(long now)
         {
             if (Submitted || !Retryable || Next <= now) return 0;
@@ -28,6 +35,11 @@ namespace CampusAuth
         public bool CanCheck(long now) { return !Submitted && Retryable && now >= Next; }
         public int Backoff(long now)
         {
+            if (Submitted && ReleaseRetry && !SecondAttempt)
+            {
+                Next = now + 30000;
+                return 30;
+            }
             if (Submitted || !Retryable) return 0;
             int seconds = Failures == 0 ? 5 : Failures == 1 ? 15 : Failures == 2 ? 45 : 300;
             Failures = Math.Min(4, Failures + 1);
